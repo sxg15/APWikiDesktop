@@ -376,6 +376,174 @@ fn save_export_file(path: String, content_base64: String) -> Result<String, Stri
     Ok(path.to_string_lossy().to_string())
 }
 
+#[tauri::command]
+fn load_source_update_runs(library_dir: String) -> Result<Vec<Value>, String> {
+    let root = ensure_library(&library_dir)?;
+    let runs_dir = root.join("source-updates").join("runs");
+    if !runs_dir.exists() {
+        return Ok(Vec::new());
+    }
+    let mut runs = Vec::new();
+    for folder in child_folders(&runs_dir)? {
+        let path = folder.join("run.json");
+        if !path.exists() {
+            continue;
+        }
+        let run: Value = read_json(&path)?;
+        runs.push(run);
+    }
+    runs.sort_by(|left, right| {
+        let left = left.get("createdAt").and_then(Value::as_str).unwrap_or("");
+        let right = right.get("createdAt").and_then(Value::as_str).unwrap_or("");
+        right.cmp(left)
+    });
+    Ok(runs)
+}
+
+#[tauri::command]
+fn save_source_update_run(library_dir: String, run: Value) -> Result<Value, String> {
+    let root = ensure_library(&library_dir)?;
+    let run_id = required_json_string(&run, "id")?;
+    validate_id(&run_id)?;
+    let path = source_update_run_path(&root, &run_id)?;
+    if !path.exists() {
+        return Err(format!("Source-update run does not exist: {run_id}"));
+    }
+    write_json(&path, &run)?;
+    Ok(run)
+}
+
+#[tauri::command]
+fn accept_source_update_baseline(
+    library_dir: String,
+    run_id: String,
+    completed_at: String,
+) -> Result<Value, String> {
+    validate_id(&run_id)?;
+    let root = ensure_library(&library_dir)?;
+    let run_path = source_update_run_path(&root, &run_id)?;
+    let mut run: Value = read_json(&run_path)?;
+    if run.get("runType").and_then(Value::as_str) != Some("baseline") {
+        return Err("Only a baseline run can establish the source baseline.".to_string());
+    }
+    if run.get("status").and_then(Value::as_str) == Some("completed") {
+        return Ok(run);
+    }
+    promote_source_update_manifest(&root, &run_id, &run)?;
+    let object = value_as_object_mut(&mut run)?;
+    object.insert("status".to_string(), Value::String("completed".to_string()));
+    object.insert("completedAt".to_string(), Value::String(completed_at));
+    write_json(&run_path, &run)?;
+    Ok(run)
+}
+
+#[tauri::command]
+fn resolve_source_update_proposal(
+    library_dir: String,
+    run_id: String,
+    proposal_id: String,
+    action: String,
+    entry: Option<Value>,
+    resolved_at: String,
+) -> Result<Value, String> {
+    validate_id(&run_id)?;
+    validate_id(&proposal_id)?;
+    if action != "apply" && action != "ignore" {
+        return Err(format!("Unsupported source-update action: {action}"));
+    }
+    let root = ensure_library(&library_dir)?;
+    let run_path = source_update_run_path(&root, &run_id)?;
+    let mut run: Value = read_json(&run_path)?;
+    let proposals = run
+        .get("proposals")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "Source-update run has no proposal array.".to_string())?;
+    let index = proposals
+        .iter()
+        .position(|proposal| proposal.get("id").and_then(Value::as_str) == Some(&proposal_id))
+        .ok_or_else(|| format!("Source-update proposal not found: {proposal_id}"))?;
+    let proposal = proposals[index].clone();
+    if proposal.get("status").and_then(Value::as_str) != Some("pending") {
+        return Err("This source-update proposal is already resolved.".to_string());
+    }
+
+    let change_type = proposal
+        .get("changeType")
+        .and_then(Value::as_str)
+        .unwrap_or("modified")
+        .to_string();
+    let base_updated_at = proposal
+        .get("baseUpdatedAt")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+
+    if action == "apply" {
+        if change_type == "removed" {
+            let current = proposal
+                .get("currentEntry")
+                .ok_or_else(|| "Removal proposal has no current entry.".to_string())?;
+            let entry_id = required_json_string(current, "id")?;
+            let template_id = required_json_string(current, "templateId")?;
+            verify_source_update_base(&root, &template_id, &entry_id, base_updated_at.as_deref())?;
+            delete_entry(library_dir.clone(), template_id, entry_id)?;
+        } else {
+            let next_entry = entry
+                .as_ref()
+                .ok_or_else(|| "Applying this proposal requires an entry.".to_string())?;
+            let entry_id = required_json_string(next_entry, "id")?;
+            let template_id = required_json_string(next_entry, "templateId")?;
+            if let Some(current) = proposal.get("currentEntry") {
+                let current_id = required_json_string(current, "id")?;
+                let current_template_id = required_json_string(current, "templateId")?;
+                if current_id != entry_id || current_template_id != template_id {
+                    return Err(
+                        "A source-update proposal cannot change stable entry identity.".to_string(),
+                    );
+                }
+            }
+            verify_source_update_base(&root, &template_id, &entry_id, base_updated_at.as_deref())?;
+            save_entry(library_dir.clone(), next_entry.clone())?;
+        }
+    }
+
+    {
+        let proposals = run
+            .get_mut("proposals")
+            .and_then(Value::as_array_mut)
+            .ok_or_else(|| "Source-update run has no proposal array.".to_string())?;
+        let proposal = proposals[index]
+            .as_object_mut()
+            .ok_or_else(|| "Source-update proposal must be an object.".to_string())?;
+        let status = if action == "apply" {
+            "applied"
+        } else {
+            "ignored"
+        };
+        proposal.insert("status".to_string(), Value::String(status.to_string()));
+        proposal.insert("resolvedAt".to_string(), Value::String(resolved_at.clone()));
+        if let Some(entry) = entry {
+            proposal.insert("proposedEntry".to_string(), entry);
+        }
+    }
+
+    let all_resolved = run
+        .get("proposals")
+        .and_then(Value::as_array)
+        .is_some_and(|proposals| {
+            proposals
+                .iter()
+                .all(|proposal| proposal.get("status").and_then(Value::as_str) != Some("pending"))
+        });
+    if all_resolved {
+        promote_source_update_manifest(&root, &run_id, &run)?;
+        let object = value_as_object_mut(&mut run)?;
+        object.insert("status".to_string(), Value::String("completed".to_string()));
+        object.insert("completedAt".to_string(), Value::String(resolved_at));
+    }
+    write_json(&run_path, &run)?;
+    Ok(run)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -393,7 +561,11 @@ pub fn run() {
             save_entry,
             delete_entry,
             export_entry_markdown,
-            save_export_file
+            save_export_file,
+            load_source_update_runs,
+            save_source_update_run,
+            accept_source_update_baseline,
+            resolve_source_update_proposal
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -1176,6 +1348,72 @@ fn required_json_string(value: &Value, key: &str) -> Result<String, String> {
         .ok_or_else(|| format!("JSON field `{key}` is required."))
 }
 
+fn source_update_run_path(root: &Path, run_id: &str) -> Result<PathBuf, String> {
+    validate_id(run_id)?;
+    let path = root
+        .join("source-updates")
+        .join("runs")
+        .join(run_id)
+        .join("run.json");
+    if !path.starts_with(root) {
+        return Err("Source-update run path must stay inside the library.".to_string());
+    }
+    Ok(path)
+}
+
+fn promote_source_update_manifest(root: &Path, run_id: &str, run: &Value) -> Result<(), String> {
+    let manifest_file = run
+        .get("manifestFile")
+        .and_then(Value::as_str)
+        .unwrap_or("manifest.json");
+    if manifest_file != "manifest.json" {
+        return Err("Unsupported source-update manifest path.".to_string());
+    }
+    let source = root
+        .join("source-updates")
+        .join("runs")
+        .join(run_id)
+        .join(manifest_file);
+    if !source.exists() || !source.starts_with(root) {
+        return Err(format!("Source-update manifest not found: {:?}", source));
+    }
+    let target = root.join("source-updates").join("baseline.json");
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("Failed to create {:?}: {error}", parent))?;
+    }
+    fs::copy(&source, &target)
+        .map_err(|error| format!("Failed to promote source-update baseline: {error}"))?;
+    Ok(())
+}
+
+fn verify_source_update_base(
+    root: &Path,
+    template_id: &str,
+    entry_id: &str,
+    expected_updated_at: Option<&str>,
+) -> Result<(), String> {
+    validate_id(template_id)?;
+    validate_id(entry_id)?;
+    let folder = root.join("entries").join(template_id).join(entry_id);
+    if !folder.exists() {
+        return if expected_updated_at.is_none() {
+            Ok(())
+        } else {
+            Err("The entry was removed after this proposal was created.".to_string())
+        };
+    }
+    let current = read_entry_folder(&folder, template_id)?;
+    let current_updated_at = current.get("updatedAt").and_then(Value::as_str);
+    if current_updated_at != expected_updated_at {
+        return Err(
+            "The entry changed after this proposal was created. Refresh the proposal before applying."
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
 fn validate_id(id: &str) -> Result<(), String> {
     let valid = !id.is_empty()
         && id
@@ -1454,5 +1692,96 @@ mod tests {
 
         fs::remove_dir_all(root).expect("test library should be cleaned");
         fs::remove_dir_all(broken_root).expect("broken test library should be cleaned");
+    }
+
+    #[test]
+    fn applies_local_source_update_after_base_check() {
+        let root =
+            std::env::temp_dir().join(format!("apwiki-source-update-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let library_dir = root.to_string_lossy().to_string();
+        let current = json!({
+            "id": "entry-1",
+            "templateId": "apc-function",
+            "title": "旧标题",
+            "values": { "ID": "function-1", "FunctionDescription": "旧说明" },
+            "groupIds": [],
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "updatedAt": "2026-01-01T00:00:00.000Z"
+        });
+        save_entry(library_dir.clone(), current.clone()).expect("entry should be saved");
+
+        let run_dir = root.join("source-updates").join("runs").join("run-test");
+        fs::create_dir_all(&run_dir).expect("run folder should be created");
+        write_json(
+            &run_dir.join("manifest.json"),
+            &json!({ "schemaVersion": 1, "files": [] }),
+        )
+        .expect("manifest should be saved");
+        write_json(
+            &run_dir.join("run.json"),
+            &json!({
+                "schemaVersion": 1,
+                "id": "run-test",
+                "runType": "changes",
+                "status": "reviewing",
+                "createdAt": "2026-01-02T00:00:00.000Z",
+                "sourceRoot": "F:\\UnityProject\\AbyaPB",
+                "libraryRoot": library_dir,
+                "manifestFile": "manifest.json",
+                "summary": {
+                    "totalFiles": 1,
+                    "added": 0,
+                    "modified": 1,
+                    "removed": 0,
+                    "mappedEntries": 1,
+                    "unmappedChanges": 0,
+                    "byKind": { "apc-function": 1 }
+                },
+                "proposals": [{
+                    "id": "proposal-1",
+                    "kind": "apc-function",
+                    "changeType": "modified",
+                    "status": "pending",
+                    "aiStatus": "ready",
+                    "sourcePath": "Assets/SO/APC/Function/Test.asset",
+                    "title": "更新测试",
+                    "summary": "测试",
+                    "evidence": [],
+                    "baseUpdatedAt": "2026-01-01T00:00:00.000Z",
+                    "currentEntry": current
+                }]
+            }),
+        )
+        .expect("run should be saved");
+
+        let runs = load_source_update_runs(library_dir.clone()).expect("runs should load");
+        assert_eq!(runs.len(), 1);
+        let next = json!({
+            "id": "entry-1",
+            "templateId": "apc-function",
+            "title": "新标题",
+            "values": { "ID": "function-1", "FunctionDescription": "新说明" },
+            "groupIds": [],
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "updatedAt": "2026-01-03T00:00:00.000Z"
+        });
+        let resolved = resolve_source_update_proposal(
+            library_dir.clone(),
+            "run-test".to_string(),
+            "proposal-1".to_string(),
+            "apply".to_string(),
+            Some(next),
+            "2026-01-03T00:00:00.000Z".to_string(),
+        )
+        .expect("proposal should apply");
+        assert_eq!(resolved["status"], "completed");
+        assert_eq!(resolved["proposals"][0]["status"], "applied");
+        assert!(root.join("source-updates").join("baseline.json").exists());
+
+        let loaded = load_library_state(library_dir, None).expect("library should reload");
+        assert_eq!(loaded.entries[0]["title"], "新标题");
+        assert_eq!(loaded.entries[0]["values"]["FunctionDescription"], "新说明");
+        fs::remove_dir_all(root).expect("source-update test library should be cleaned");
     }
 }

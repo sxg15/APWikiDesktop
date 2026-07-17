@@ -1,0 +1,180 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+
+const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const scanner = join(projectRoot, "scripts", "scan-abya-source-updates.mjs");
+const validator = join(projectRoot, "scripts", "validate-source-update-run.mjs");
+const merger = join(projectRoot, "scripts", "merge-source-update-ai-draft.mjs");
+
+test("creates a read-only baseline and maps a later FunctionID change", () => {
+  const root = mkdtempSync(join(tmpdir(), "apwiki-source-scan-"));
+  const source = join(root, "UnityProject");
+  const library = join(root, "Library");
+  const asset = join(
+    source,
+    "Assets",
+    "SO",
+    "APC",
+    "Function",
+    "Data",
+    "TestFunction.asset",
+  );
+  const meta = `${asset}.meta`;
+  const entryDir = join(library, "entries", "apc-function", "entry-test");
+  try {
+    writeText(
+      asset,
+      [
+        "%YAML 1.1",
+        "MonoBehaviour:",
+        "  m_Name: TestFunction",
+        "  FunctionID: test_function",
+        "  FunctionDescriptionChineseContent: first version",
+        "",
+      ].join("\n"),
+    );
+    writeText(meta, "fileFormatVersion: 2\nguid: 11111111111111111111111111111111\n");
+    writeText(
+      join(dirname(dirname(asset)), "Data.meta"),
+      "fileFormatVersion: 2\nguid: 22222222222222222222222222222222\nfolderAsset: yes\n",
+    );
+    writeJson(join(library, ".apwiki-library.json"), { initialized: true });
+    writeJson(join(entryDir, "entry.json"), {
+      id: "entry-test",
+      templateId: "apc-function",
+      groupIds: [],
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+    writeJson(join(entryDir, "zh.json"), {
+      title: "测试方法",
+      values: { ID: "test_function", FunctionDescription: "旧说明" },
+    });
+    writeJson(join(entryDir, "en.json"), {
+      title: "Test function",
+      values: { ID: "test_function", FunctionDescription: "English description" },
+    });
+
+    const sourceBefore = listFiles(source);
+    const baselineResult = runScanner(source, library);
+    assert.equal(baselineResult.status, "baseline-created");
+    assert.deepEqual(listFiles(source), sourceBefore);
+
+    const baselineRun = readJson(baselineResult.runFile);
+    assert.equal(baselineRun.runType, "baseline");
+    assert.equal(baselineRun.summary.mappedEntries, 1);
+    copyFileSync(
+      join(dirname(baselineResult.runFile), "manifest.json"),
+      join(library, "source-updates", "baseline.json"),
+    );
+
+    writeText(
+      asset,
+      readFileSync(asset, "utf8").replace("first version", "second version"),
+    );
+    const changeResult = runScanner(source, library);
+    assert.equal(changeResult.status, "changes-found");
+    const changeRun = readJson(changeResult.runFile);
+    assert.equal(changeRun.proposals.length, 1);
+    assert.equal(changeRun.proposals[0].entryId, "entry-test");
+    assert.equal(changeRun.proposals[0].currentEntry.title, "测试方法");
+    assert.equal(
+      changeRun.proposals[0].currentEntry.translations.en.title,
+      "Test function",
+    );
+    assert.equal(changeRun.proposals[0].aiStatus, "needs-review");
+    const repeatedResult = runScanner(source, library);
+    assert.equal(repeatedResult.status, "review-pending");
+    assert.equal(repeatedResult.runFile, changeResult.runFile);
+    assert.equal(
+      readdirSync(join(library, "source-updates", "runs")).length,
+      2,
+    );
+    const draftPath = join(dirname(changeResult.runFile), "ai-draft.json");
+    writeJson(draftPath, {
+      proposals: [
+        {
+          id: changeRun.proposals[0].id,
+          confidence: "high",
+          summary: "源说明发生变化。",
+          changedFields: ["FunctionDescription"],
+          proposedEntry: {
+            values: {
+              FunctionDescription: "新说明",
+            },
+            id: changeRun.proposals[0].currentEntry.id,
+            templateId: changeRun.proposals[0].currentEntry.templateId,
+          },
+        },
+      ],
+    });
+    execFileSync(process.execPath, [merger, changeResult.runFile, draftPath], {
+      cwd: projectRoot,
+      stdio: "pipe",
+    });
+    const mergedRun = readJson(changeResult.runFile);
+    assert.equal(mergedRun.proposals[0].aiStatus, "ready");
+    assert.equal(
+      mergedRun.proposals[0].proposedEntry.values.FunctionDescription,
+      "新说明",
+    );
+    assert.equal(
+      mergedRun.proposals[0].proposedEntry.translations.en.values.FunctionDescription,
+      "English description",
+    );
+    execFileSync(process.execPath, [validator, changeResult.runFile], {
+      cwd: projectRoot,
+      stdio: "pipe",
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+function runScanner(source, library) {
+  const output = execFileSync(
+    process.execPath,
+    [scanner, "--source", source, "--library", library],
+    { cwd: projectRoot, encoding: "utf8" },
+  );
+  return JSON.parse(output);
+}
+
+function writeText(path, value) {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, value, "utf8");
+}
+
+function writeJson(path, value) {
+  writeText(path, `${JSON.stringify(value, null, 2)}\n`);
+}
+
+function readJson(path) {
+  return JSON.parse(readFileSync(path, "utf8"));
+}
+
+function listFiles(root) {
+  const result = [];
+  function walk(folder) {
+    for (const item of readdirSync(folder, { withFileTypes: true })) {
+      const path = join(folder, item.name);
+      if (item.isDirectory()) walk(path);
+      else result.push(path.slice(root.length + 1).replace(/\\/g, "/"));
+    }
+  }
+  walk(root);
+  return result.sort();
+}

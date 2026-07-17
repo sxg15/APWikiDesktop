@@ -119,6 +119,68 @@ export interface KnowledgeEntryTranslation {
   values?: Record<string, unknown>;
 }
 
+export type SourceUpdateKind =
+  | "apc-function"
+  | "apc-nested-variable"
+  | "tile"
+  | "shared-code"
+  | "shared-localization";
+
+export type SourceUpdateChangeType = "added" | "modified" | "removed";
+
+export type SourceUpdateProposalStatus = "pending" | "applied" | "ignored";
+
+export interface SourceUpdateEvidence {
+  label: string;
+  value: string;
+}
+
+export interface SourceUpdateProposal {
+  id: string;
+  kind: SourceUpdateKind;
+  changeType: SourceUpdateChangeType;
+  status: SourceUpdateProposalStatus;
+  aiStatus: "needs-review" | "ready";
+  sourceId?: string;
+  sourceGuid?: string;
+  sourcePath: string;
+  entryId?: string;
+  templateId?: string;
+  title: string;
+  summary: string;
+  confidence?: "high" | "medium" | "low";
+  changedFields?: string[];
+  evidence: SourceUpdateEvidence[];
+  baseUpdatedAt?: string;
+  currentEntry?: KnowledgeEntry;
+  proposedEntry?: KnowledgeEntry;
+  resolvedAt?: string;
+}
+
+export interface SourceUpdateRunSummary {
+  totalFiles: number;
+  added: number;
+  modified: number;
+  removed: number;
+  mappedEntries: number;
+  unmappedChanges: number;
+  byKind: Partial<Record<SourceUpdateKind, number>>;
+}
+
+export interface SourceUpdateRun {
+  schemaVersion: 1;
+  id: string;
+  runType: "baseline" | "changes";
+  status: "baseline-pending" | "reviewing" | "completed";
+  createdAt: string;
+  sourceRoot: string;
+  libraryRoot: string;
+  manifestFile: string;
+  summary: SourceUpdateRunSummary;
+  proposals: SourceUpdateProposal[];
+  completedAt?: string;
+}
+
 export type AdvancedFieldFilterOperator =
   | "contains"
   | "notContains"

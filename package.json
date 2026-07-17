@@ -15,7 +15,11 @@
     "sync:abya-tiles": "node scripts/sync-abya-tiles.mjs",
     "sync:abya-apc-functions": "node scripts/sync-abya-apc-functions.mjs",
     "sync:abya-apc-nested-variables": "node scripts/sync-abya-apc-nested-variables.mjs",
-    "enrich:abya-tile-zh": "node scripts/enrich-abya-tile-zh.mjs"
+    "enrich:abya-tile-zh": "node scripts/enrich-abya-tile-zh.mjs",
+    "scan:abya-updates": "node scripts/scan-abya-source-updates.mjs",
+    "validate:abya-update": "node scripts/validate-source-update-run.mjs",
+    "merge:abya-ai-draft": "node scripts/merge-source-update-ai-draft.mjs",
+    "test:abya-scanner": "node --test scripts/scan-abya-source-updates.test.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.9.0",

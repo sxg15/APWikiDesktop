@@ -9,6 +9,7 @@ import type {
   KnowledgeTemplate,
   LibraryState,
   ProgressTask,
+  SourceUpdateRun,
 } from "./types";
 
 declare global {
@@ -91,6 +92,7 @@ const progressEventName = "apwiki-progress";
 const assetCache = new Map<string, Promise<string>>();
 const remoteCachePrefix = "ap-wiki.remote-cache.";
 const syncStateEvent = "apwiki-sync-state";
+const sourceUpdateStoragePrefix = "ap-wiki.source-updates.";
 let runtimeAccess: RuntimeAccess = { mode: "local" };
 
 class RemoteHttpError extends Error {
@@ -136,6 +138,10 @@ function browserLibraryKey(libraryDir: string) {
 
 function remoteCacheKey(serverUrl = runtimeAccess.serverUrl ?? "") {
   return `${remoteCachePrefix}${serverUrl}`;
+}
+
+function sourceUpdateStorageKey(libraryDir: string) {
+  return `${sourceUpdateStoragePrefix}${libraryDir || "preview"}`;
 }
 
 function normalizeServerUrl(value?: string) {
@@ -364,6 +370,127 @@ export async function saveSettings(settings: AppSettings) {
     return;
   }
   localStorage.setItem(settingsKey, JSON.stringify(settings));
+}
+
+export async function loadSourceUpdateRuns(
+  libraryDir: string,
+): Promise<SourceUpdateRun[]> {
+  if (runtimeAccess.mode === "remote") return [];
+  if (isTauri()) {
+    return invoke<SourceUpdateRun[]>("load_source_update_runs", { libraryDir });
+  }
+  const raw = localStorage.getItem(sourceUpdateStorageKey(libraryDir));
+  return raw ? (JSON.parse(raw) as SourceUpdateRun[]) : [];
+}
+
+export async function saveSourceUpdateRun(
+  libraryDir: string,
+  run: SourceUpdateRun,
+) {
+  if (runtimeAccess.mode === "remote") {
+    throw new Error("源更新审核仅支持本地资料库。");
+  }
+  if (isTauri()) {
+    return invoke<SourceUpdateRun>("save_source_update_run", {
+      libraryDir,
+      run,
+    });
+  }
+  const runs = await loadSourceUpdateRuns(libraryDir);
+  const next = [run, ...runs.filter((item) => item.id !== run.id)];
+  localStorage.setItem(sourceUpdateStorageKey(libraryDir), JSON.stringify(next));
+  return run;
+}
+
+export async function acceptSourceUpdateBaseline(
+  libraryDir: string,
+  runId: string,
+) {
+  const completedAt = new Date().toISOString();
+  if (isTauri()) {
+    return invoke<SourceUpdateRun>("accept_source_update_baseline", {
+      completedAt,
+      libraryDir,
+      runId,
+    });
+  }
+  const runs = await loadSourceUpdateRuns(libraryDir);
+  const run = runs.find((item) => item.id === runId);
+  if (!run || run.runType !== "baseline") {
+    throw new Error("没有找到待确认的初始基线。");
+  }
+  return saveSourceUpdateRun(libraryDir, {
+    ...run,
+    status: "completed",
+    completedAt,
+  });
+}
+
+export async function resolveSourceUpdateProposal(
+  libraryDir: string,
+  runId: string,
+  proposalId: string,
+  action: "apply" | "ignore",
+  entry?: KnowledgeEntry,
+) {
+  const resolvedAt = new Date().toISOString();
+  const nextEntry = entry
+    ? {
+        ...entry,
+        updatedAt: resolvedAt,
+      }
+    : undefined;
+  if (isTauri()) {
+    return invoke<SourceUpdateRun>("resolve_source_update_proposal", {
+      action,
+      entry: nextEntry,
+      libraryDir,
+      proposalId,
+      resolvedAt,
+      runId,
+    });
+  }
+  const runs = await loadSourceUpdateRuns(libraryDir);
+  const run = runs.find((item) => item.id === runId);
+  const proposal = run?.proposals.find((item) => item.id === proposalId);
+  if (!run || !proposal || proposal.status !== "pending") {
+    throw new Error("待审核方案不存在或已经处理。");
+  }
+  if (action === "apply") {
+    if (proposal.changeType === "removed") {
+      if (!proposal.currentEntry) throw new Error("删除方案没有对应条目。");
+      await deleteEntry(
+        libraryDir,
+        proposal.currentEntry.templateId,
+        proposal.currentEntry.id,
+      );
+    } else {
+      if (!nextEntry) throw new Error("这个方案还没有可应用的条目内容。");
+      const library = await loadLibrary(libraryDir);
+      const current = library.entries.find((item) => item.id === nextEntry.id);
+      if (current?.updatedAt !== proposal.baseUpdatedAt) {
+        throw new Error("条目在方案生成后发生变化，请重新生成方案。");
+      }
+      await saveEntry(libraryDir, nextEntry);
+    }
+  }
+  const proposals = run.proposals.map((item) =>
+    item.id === proposalId
+      ? {
+          ...item,
+          proposedEntry: nextEntry ?? item.proposedEntry,
+          resolvedAt,
+          status: action === "apply" ? ("applied" as const) : ("ignored" as const),
+        }
+      : item,
+  );
+  const completed = proposals.every((item) => item.status !== "pending");
+  return saveSourceUpdateRun(libraryDir, {
+    ...run,
+    proposals,
+    status: completed ? "completed" : run.status,
+    completedAt: completed ? resolvedAt : run.completedAt,
+  });
 }
 
 export async function registerRemote(

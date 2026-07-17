@@ -19,7 +19,9 @@ import {
   Boxes,
   ChevronDown,
   CheckCircle2,
+  Check,
   CircleDot,
+  CircleSlash2,
   Code2,
   Copy,
   Database,
@@ -31,6 +33,7 @@ import {
   Gamepad2,
   Grid3x3,
   GripVertical,
+  GitCompareArrows,
   Image as ImageIcon,
   Images,
   Layers,
@@ -44,6 +47,7 @@ import {
   Play,
   Puzzle,
   RotateCcw,
+  RefreshCw,
   Save,
   Search,
   Settings,
@@ -63,6 +67,7 @@ import {
   chooseExportFile,
   chooseExportDirectory,
   chooseLibraryDirectory,
+  acceptSourceUpdateBaseline,
   clearLibraryAssetCache,
   configureLibraryAccess,
   deleteEntry,
@@ -75,12 +80,15 @@ import {
   loadLibraryAsset,
   loadTemplateIcon,
   loadLibraryWithProgress,
+  loadSourceUpdateRuns,
   loginRemote,
   registerRemote,
   saveExportFile,
   saveEntry,
   saveSettings,
+  saveSourceUpdateRun,
   saveTemplate,
+  resolveSourceUpdateProposal,
   updateRemoteUser,
 } from "./api";
 import { defaultTemplates } from "./defaultTemplates";
@@ -171,6 +179,9 @@ import type {
   ParameterRow,
   ProgressTask,
   RichImageValue,
+  SourceUpdateProposal,
+  SourceUpdateRun,
+  SourceUpdateKind,
   TemplateGroupOption,
   TemplateOptionItem,
   TemplateOptionSet,
@@ -190,6 +201,7 @@ type UnsavedScope = "entry" | "template";
 type LanguageEmptyMap = Partial<Record<LanguageCode, boolean>>;
 type ProgressTaskMap = Record<string, ProgressTask>;
 type AdvancedFiltersSetter = Dispatch<SetStateAction<AdvancedEntryFilterState>>;
+type SourceUpdateFilter = "all" | SourceUpdateKind;
 
 const backgroundAssetConcurrency = 8;
 const progressDismissDelay = 1800;
@@ -1498,6 +1510,9 @@ export default function App() {
   const [progressTasks, setProgressTasks] = useState<ProgressTaskMap>({});
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("library");
+  const [sourceUpdatesOpen, setSourceUpdatesOpen] = useState(false);
+  const [sourceUpdateRuns, setSourceUpdateRuns] = useState<SourceUpdateRun[]>([]);
+  const [sourceUpdatesLoading, setSourceUpdatesLoading] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [iconSources, setIconSources] = useState<Record<string, string>>({});
   const [entryIconSources, setEntryIconSources] = useState<Record<string, string[]>>({});
@@ -1545,6 +1560,14 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (libraryMode !== "local" || !libraryDir) {
+      setSourceUpdateRuns([]);
+      return;
+    }
+    void refreshSourceUpdates(libraryDir);
+  }, [libraryDir, libraryMode]);
+
+  useEffect(() => {
     const preventContextMenu = (event: MouseEvent) => event.preventDefault();
     document.addEventListener("contextmenu", preventContextMenu);
     return () => document.removeEventListener("contextmenu", preventContextMenu);
@@ -1589,6 +1612,18 @@ export default function App() {
       templates.find((template) => template.id === selectedTemplateId) ??
       templates[0],
     [selectedTemplateId, templates],
+  );
+
+  const pendingSourceUpdateCount = useMemo(
+    () =>
+      sourceUpdateRuns.reduce(
+        (count, run) =>
+          count +
+          (run.status === "baseline-pending" ? 1 : 0) +
+          run.proposals.filter((proposal) => proposal.status === "pending").length,
+        0,
+      ),
+    [sourceUpdateRuns],
   );
 
   const selectedTemplate = useMemo(
@@ -2057,6 +2092,89 @@ export default function App() {
     } finally {
       setLoading(false);
     }
+  }
+
+  async function refreshSourceUpdates(dir = libraryDir) {
+    if (!dir || libraryMode !== "local") {
+      setSourceUpdateRuns([]);
+      return;
+    }
+    setSourceUpdatesLoading(true);
+    try {
+      setSourceUpdateRuns(await loadSourceUpdateRuns(dir));
+    } catch (error) {
+      setStatus({ tone: "warn", text: String(error) });
+    } finally {
+      setSourceUpdatesLoading(false);
+    }
+  }
+
+  function replaceSourceUpdateRun(run: SourceUpdateRun) {
+    setSourceUpdateRuns((current) =>
+      [run, ...current.filter((item) => item.id !== run.id)].sort((left, right) =>
+        right.createdAt.localeCompare(left.createdAt),
+      ),
+    );
+  }
+
+  async function handleAcceptSourceUpdateBaseline(runId: string) {
+    if (!libraryDir) return;
+    const run = await acceptSourceUpdateBaseline(libraryDir, runId);
+    replaceSourceUpdateRun(run);
+    setStatus({ tone: "ok", text: "Unity 源基线已确认。" });
+  }
+
+  async function handleSaveSourceUpdateRun(run: SourceUpdateRun) {
+    if (!libraryDir) return;
+    replaceSourceUpdateRun(await saveSourceUpdateRun(libraryDir, run));
+    setStatus({ tone: "ok", text: "AI 更新方案草稿已保存。" });
+  }
+
+  async function handleResolveSourceUpdate(
+    runId: string,
+    proposalId: string,
+    action: "apply" | "ignore",
+    entry?: KnowledgeEntry,
+  ) {
+    if (!libraryDir) return;
+    const run = await resolveSourceUpdateProposal(
+      libraryDir,
+      runId,
+      proposalId,
+      action,
+      entry,
+    );
+    replaceSourceUpdateRun(run);
+    const proposal = run.proposals.find((item) => item.id === proposalId);
+    if (action === "apply") {
+      if (proposal?.changeType === "removed" && proposal.currentEntry) {
+        setEntries((current) =>
+          current.filter((item) => item.id !== proposal.currentEntry?.id),
+        );
+        setSavedEntries((current) => {
+          const next = { ...current };
+          delete next[proposal.currentEntry!.id];
+          return next;
+        });
+      } else if (proposal?.proposedEntry) {
+        const nextEntry = normalizeEntry(
+          proposal.proposedEntry,
+          templates.find((template) => template.id === proposal.proposedEntry?.templateId),
+        );
+        setEntries((current) => {
+          const exists = current.some((item) => item.id === nextEntry.id);
+          return exists
+            ? current.map((item) => (item.id === nextEntry.id ? nextEntry : item))
+            : [nextEntry, ...current];
+        });
+        setSavedEntries((current) => ({ ...current, [nextEntry.id]: cloneEntry(nextEntry) }));
+      }
+    }
+    setStatus({
+      tone: "ok",
+      text: action === "apply" ? "更新方案已应用到本地资料库。" : "更新方案已忽略。",
+    });
+    return run;
   }
 
   function openSettings(tab: SettingsTab = "library") {
@@ -2955,6 +3073,19 @@ export default function App() {
         <div />
 
         <div className="topbar-right">
+          <button
+            className={`topbar-source-updates ${pendingSourceUpdateCount ? "has-pending" : ""}`}
+            disabled={libraryMode !== "local" || !libraryDir}
+            onClick={() => {
+              setSourceUpdatesOpen(true);
+              void refreshSourceUpdates();
+            }}
+            title="源更新审核"
+          >
+            <GitCompareArrows size={18} />
+            源更新
+            {pendingSourceUpdateCount > 0 && <em>{pendingSourceUpdateCount}</em>}
+          </button>
           <span className={`sync-pill ${syncTone}`}>
             {libraryMode === "remote"
               ? `${currentUser?.username ?? "未登录"} · ${syncText}`
@@ -3346,6 +3477,23 @@ export default function App() {
         onSelectTab={setSettingsTab}
         onToggleSidebar={() => setSidebarCollapsed((current) => !current)}
         onUpdateRemoteUser={(userId, patch) => patchRemoteUser(userId, patch)}
+      />
+      <SourceUpdateDialog
+        fallbackLanguage={fallbackLanguage}
+        language={currentLanguage}
+        libraryDir={libraryDir}
+        loading={sourceUpdatesLoading}
+        open={sourceUpdatesOpen}
+        runs={sourceUpdateRuns}
+        templates={templates}
+        onAcceptBaseline={(runId) => handleAcceptSourceUpdateBaseline(runId)}
+        onClose={() => setSourceUpdatesOpen(false)}
+        onRefresh={() => refreshSourceUpdates()}
+        onResolve={(runId, proposalId, action, entry) =>
+          handleResolveSourceUpdate(runId, proposalId, action, entry)
+        }
+        onSaveRun={(run) => handleSaveSourceUpdateRun(run)}
+        onStatus={setStatus}
       />
       <ExportMarkdownDialog
         currentLanguage={currentLanguage}
@@ -4812,6 +4960,439 @@ function TemplateEditorDialog({
       </section>
     </div>
   );
+}
+
+function SourceUpdateDialog({
+  fallbackLanguage,
+  language,
+  libraryDir,
+  loading,
+  open,
+  runs,
+  templates,
+  onAcceptBaseline,
+  onClose,
+  onRefresh,
+  onResolve,
+  onSaveRun,
+  onStatus,
+}: {
+  fallbackLanguage: LanguageCode;
+  language: LanguageCode;
+  libraryDir: string;
+  loading: boolean;
+  open: boolean;
+  runs: SourceUpdateRun[];
+  templates: KnowledgeTemplate[];
+  onAcceptBaseline: (runId: string) => Promise<unknown>;
+  onClose: () => void;
+  onRefresh: () => Promise<unknown>;
+  onResolve: (
+    runId: string,
+    proposalId: string,
+    action: "apply" | "ignore",
+    entry?: KnowledgeEntry,
+  ) => Promise<unknown>;
+  onSaveRun: (run: SourceUpdateRun) => Promise<unknown>;
+  onStatus: (status: Status) => void;
+}) {
+  const [filter, setFilter] = useState<SourceUpdateFilter>("all");
+  const [selectedKey, setSelectedKey] = useState("");
+  const [draftEntry, setDraftEntry] = useState<KnowledgeEntry>();
+  const [busy, setBusy] = useState(false);
+
+  const pendingBaselines = useMemo(
+    () => runs.filter((run) => run.status === "baseline-pending"),
+    [runs],
+  );
+  const proposalRows = useMemo(
+    () =>
+      runs.flatMap((run) =>
+        run.proposals
+          .filter((proposal) => filter === "all" || proposal.kind === filter)
+          .map((proposal) => ({ run, proposal })),
+      ),
+    [filter, runs],
+  );
+  const availableKeys = useMemo(
+    () => [
+      ...pendingBaselines.map((run) => `baseline:${run.id}`),
+      ...proposalRows.map(({ run, proposal }) => `${run.id}:${proposal.id}`),
+    ],
+    [pendingBaselines, proposalRows],
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    if (!availableKeys.includes(selectedKey)) {
+      setSelectedKey(availableKeys[0] ?? "");
+    }
+  }, [availableKeys, open, selectedKey]);
+
+  const baselineRun = selectedKey.startsWith("baseline:")
+    ? runs.find((run) => `baseline:${run.id}` === selectedKey)
+    : undefined;
+  const selectedRow = proposalRows.find(
+    ({ run, proposal }) => `${run.id}:${proposal.id}` === selectedKey,
+  );
+  const selectedProposal = selectedRow?.proposal;
+
+  useEffect(() => {
+    setDraftEntry(
+      selectedProposal?.proposedEntry
+        ? cloneEntry(selectedProposal.proposedEntry)
+        : undefined,
+    );
+  }, [selectedProposal]);
+
+  if (!open) return null;
+
+  const template = draftEntry
+    ? templates.find((item) => item.id === draftEntry.templateId)
+    : undefined;
+  const localizedTemplate = template
+    ? localizeTemplate(template, language, fallbackLanguage)
+    : undefined;
+  const editableFields = (localizedTemplate?.fields ?? []).filter(
+    (field) =>
+      !isGroupField(field) &&
+      field.type !== "richImage" &&
+      field.type !== "image" &&
+      field.type !== "frameSequence",
+  );
+
+  async function runAction(action: () => Promise<unknown>) {
+    setBusy(true);
+    try {
+      await action();
+    } catch (error) {
+      onStatus({ tone: "warn", text: String(error) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function updateDraftValue(fieldId: string, value: unknown) {
+    setDraftEntry((current) =>
+      current
+        ? { ...current, values: { ...current.values, [fieldId]: value } }
+        : current,
+    );
+  }
+
+  async function saveDraft() {
+    if (!selectedRow || !draftEntry) return;
+    const nextRun = {
+      ...selectedRow.run,
+      proposals: selectedRow.run.proposals.map((proposal) =>
+        proposal.id === selectedRow.proposal.id
+          ? {
+              ...proposal,
+              aiStatus: "ready" as const,
+              proposedEntry: draftEntry,
+            }
+          : proposal,
+      ),
+    };
+    await onSaveRun(nextRun);
+  }
+
+  const filterItems: Array<{ id: SourceUpdateFilter; label: string }> = [
+    { id: "all", label: "全部" },
+    { id: "apc-function", label: "代码块" },
+    { id: "apc-nested-variable", label: "嵌套变量" },
+    { id: "tile", label: "瓦片" },
+    { id: "shared-code", label: "共享代码" },
+    { id: "shared-localization", label: "本地化" },
+  ];
+
+  return (
+    <div className="source-update-overlay">
+      <section className="source-update-dialog">
+        <header className="source-update-header">
+          <div>
+            <span>本地维护</span>
+            <strong>源更新审核</strong>
+          </div>
+          <div className="button-row">
+            <button disabled={loading || busy} onClick={() => void runAction(onRefresh)}>
+              <RefreshCw size={16} />
+              刷新
+            </button>
+            <button className="icon-button neutral" onClick={onClose} title="关闭">
+              <X size={18} />
+            </button>
+          </div>
+        </header>
+
+        <div className="source-update-filters">
+          {filterItems.map((item) => (
+            <button
+              className={filter === item.id ? "active" : ""}
+              key={item.id}
+              onClick={() => setFilter(item.id)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="source-update-body">
+          <aside className="source-update-list">
+            {pendingBaselines.map((run) => (
+              <button
+                className={selectedKey === `baseline:${run.id}` ? "active" : ""}
+                key={run.id}
+                onClick={() => setSelectedKey(`baseline:${run.id}`)}
+              >
+                <span className="source-update-list-icon baseline">
+                  <GitCompareArrows size={17} />
+                </span>
+                <span>
+                  <strong>初始源基线</strong>
+                  <small>{formatDate(run.createdAt)}</small>
+                </span>
+                <em>待确认</em>
+              </button>
+            ))}
+            {proposalRows.map(({ run, proposal }) => (
+              <button
+                className={
+                  selectedKey === `${run.id}:${proposal.id}` ? "active" : ""
+                }
+                key={`${run.id}:${proposal.id}`}
+                onClick={() => setSelectedKey(`${run.id}:${proposal.id}`)}
+              >
+                <span className={`source-update-list-icon ${proposal.status}`}>
+                  {proposal.status === "applied" ? (
+                    <Check size={17} />
+                  ) : proposal.status === "ignored" ? (
+                    <CircleSlash2 size={17} />
+                  ) : (
+                    <GitCompareArrows size={17} />
+                  )}
+                </span>
+                <span>
+                  <strong>{proposal.title}</strong>
+                  <small>{sourceUpdateKindLabel(proposal.kind)} · {changeTypeLabel(proposal.changeType)}</small>
+                </span>
+                <em>{proposalStatusLabel(proposal)}</em>
+              </button>
+            ))}
+            {!loading && pendingBaselines.length === 0 && proposalRows.length === 0 && (
+              <div className="source-update-empty">没有符合条件的源更新。</div>
+            )}
+          </aside>
+
+          <main className="source-update-detail">
+            {loading && <div className="source-update-empty">正在读取审核队列...</div>}
+            {!loading && baselineRun && (
+              <div className="source-update-baseline">
+                <div className="source-update-title-row">
+                  <div>
+                    <span>首次盘点</span>
+                    <h2>确认 Unity 源基线</h2>
+                  </div>
+                  <span className="source-update-state pending">待确认</span>
+                </div>
+                <div className="source-update-metrics">
+                  <div><span>跟踪文件</span><strong>{baselineRun.summary.totalFiles}</strong></div>
+                  <div><span>已映射条目</span><strong>{baselineRun.summary.mappedEntries}</strong></div>
+                  <div><span>未映射文件</span><strong>{baselineRun.summary.unmappedChanges}</strong></div>
+                </div>
+                <dl className="source-update-facts">
+                  <div><dt>Unity 项目</dt><dd>{baselineRun.sourceRoot}</dd></div>
+                  <div><dt>本地资料库</dt><dd>{baselineRun.libraryRoot}</dd></div>
+                  <div><dt>代码块</dt><dd>{baselineRun.summary.byKind["apc-function"] ?? 0} 个文件</dd></div>
+                  <div><dt>嵌套变量</dt><dd>{baselineRun.summary.byKind["apc-nested-variable"] ?? 0} 个文件</dd></div>
+                  <div><dt>瓦片</dt><dd>{baselineRun.summary.byKind.tile ?? 0} 个文件</dd></div>
+                </dl>
+                <div className="source-update-actions">
+                  <button
+                    className="source-update-primary"
+                    disabled={busy}
+                    onClick={() => {
+                      if (!window.confirm("确认把当前 Unity 内容作为后续增量检查的基线？")) return;
+                      void runAction(() => onAcceptBaseline(baselineRun.id));
+                    }}
+                  >
+                    <Check size={16} />
+                    确认基线
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {!loading && selectedRow && selectedProposal && (
+              <>
+                <div className="source-update-title-row">
+                  <div>
+                    <span>{sourceUpdateKindLabel(selectedProposal.kind)} · {changeTypeLabel(selectedProposal.changeType)}</span>
+                    <h2>{selectedProposal.title}</h2>
+                  </div>
+                  <span className={`source-update-state ${selectedProposal.status}`}>
+                    {proposalStatusLabel(selectedProposal)}
+                  </span>
+                </div>
+
+                <div className="source-update-evidence">
+                  <div className="source-update-summary">
+                    <strong>{selectedProposal.summary}</strong>
+                    <span>{selectedProposal.sourcePath}</span>
+                  </div>
+                  <dl className="source-update-facts compact">
+                    {selectedProposal.evidence.map((item) => (
+                      <div key={`${item.label}:${item.value}`}>
+                        <dt>{item.label}</dt>
+                        <dd>{item.value}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                  {selectedProposal.changedFields?.length ? (
+                    <div className="source-update-field-chips">
+                      {selectedProposal.changedFields.map((field) => <span key={field}>{field}</span>)}
+                    </div>
+                  ) : null}
+                </div>
+
+                {selectedProposal.currentEntry && (
+                  <details className="source-update-current">
+                    <summary>当前 Wiki 条目</summary>
+                    <pre>{JSON.stringify(selectedProposal.currentEntry, null, 2)}</pre>
+                  </details>
+                )}
+
+                {draftEntry && localizedTemplate ? (
+                  <div className="source-update-editor">
+                    <div className="source-update-editor-heading">
+                      <div>
+                        <span>待应用方案</span>
+                        <strong>{localizedTemplate.name}</strong>
+                      </div>
+                      <span className={`ai-state ${selectedProposal.aiStatus}`}>
+                        {selectedProposal.aiStatus === "ready" ? "AI 方案已就绪" : "等待 AI 补全"}
+                      </span>
+                    </div>
+                    <div className="field-stack">
+                      <label className="field-block">
+                        <span>标题</span>
+                        <input
+                          value={draftEntry.title}
+                          onChange={(event) =>
+                            setDraftEntry((current) =>
+                              current ? { ...current, title: event.target.value } : current,
+                            )
+                          }
+                        />
+                      </label>
+                      <EntryGroupsInput
+                        entry={draftEntry}
+                        fallbackLanguage={fallbackLanguage}
+                        language={language}
+                        onChange={(groupIds) =>
+                          setDraftEntry((current) =>
+                            current ? { ...current, groupIds } : current,
+                          )
+                        }
+                        template={localizedTemplate}
+                      />
+                      {editableFields.map((field) => (
+                        <FieldInput
+                          entryId={draftEntry.id}
+                          fallbackLanguage={fallbackLanguage}
+                          field={field}
+                          key={field.id}
+                          language={language}
+                          libraryDir={libraryDir}
+                          optionSets={localizedTemplate.optionSets}
+                          templateId={draftEntry.templateId}
+                          value={draftEntry.values[field.id]}
+                          onStatus={onStatus}
+                          onChange={(value) => updateDraftValue(field.id, value)}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="source-update-empty proposal-missing">
+                    AI 尚未生成可编辑条目方案。
+                  </div>
+                )}
+
+                {selectedProposal.status === "pending" && (
+                  <div className="source-update-actions sticky">
+                    <button
+                      disabled={busy}
+                      onClick={() => void runAction(() => onResolve(selectedRow.run.id, selectedProposal.id, "ignore"))}
+                    >
+                      <CircleSlash2 size={16} />
+                      忽略
+                    </button>
+                    {draftEntry && (
+                      <button disabled={busy} onClick={() => void runAction(saveDraft)}>
+                        <Save size={16} />
+                        保存草稿
+                      </button>
+                    )}
+                    <button
+                      className={selectedProposal.changeType === "removed" ? "danger-ghost" : "source-update-primary"}
+                      disabled={
+                        busy ||
+                        selectedProposal.aiStatus !== "ready" ||
+                        (selectedProposal.changeType !== "removed" && !draftEntry)
+                      }
+                      onClick={() => {
+                        if (
+                          selectedProposal.changeType === "removed" &&
+                          !window.confirm("确认删除这个本地 Wiki 条目？")
+                        ) return;
+                        void runAction(() =>
+                          onResolve(
+                            selectedRow.run.id,
+                            selectedProposal.id,
+                            "apply",
+                            draftEntry,
+                          ),
+                        );
+                      }}
+                    >
+                      <Check size={16} />
+                      {selectedProposal.changeType === "removed" ? "应用删除" : "应用到本地"}
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+
+            {!loading && !baselineRun && !selectedRow && (
+              <div className="source-update-empty">选择一项源更新查看详情。</div>
+            )}
+          </main>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function sourceUpdateKindLabel(kind: SourceUpdateKind) {
+  const labels: Record<SourceUpdateKind, string> = {
+    "apc-function": "代码块",
+    "apc-nested-variable": "嵌套变量",
+    tile: "瓦片",
+    "shared-code": "共享代码",
+    "shared-localization": "本地化",
+  };
+  return labels[kind];
+}
+
+function changeTypeLabel(changeType: SourceUpdateProposal["changeType"]) {
+  return changeType === "added" ? "新增" : changeType === "removed" ? "删除" : "修改";
+}
+
+function proposalStatusLabel(proposal: SourceUpdateProposal) {
+  if (proposal.status === "applied") return "已应用";
+  if (proposal.status === "ignored") return "已忽略";
+  return proposal.aiStatus === "ready" ? "待审核" : "待 AI 补全";
 }
 
 function SettingsDialog({
