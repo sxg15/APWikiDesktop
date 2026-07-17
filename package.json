@@ -8,12 +8,20 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "tauri:dev": "tauri dev",
+    "server:build": "cargo build --release --manifest-path src-server/Cargo.toml",
+    "server:dev": "cargo run --manifest-path src-server/Cargo.toml",
     "publish": "node scripts/publish.mjs",
-    "sync:abya-tiles": "node scripts/sync-abya-tiles.mjs"
+    "publish:server": "node scripts/publish-server.mjs",
+    "sync:abya-tiles": "node scripts/sync-abya-tiles.mjs",
+    "sync:abya-apc-functions": "node scripts/sync-abya-apc-functions.mjs",
+    "sync:abya-apc-nested-variables": "node scripts/sync-abya-apc-nested-variables.mjs",
+    "enrich:abya-tile-zh": "node scripts/enrich-abya-tile-zh.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.9.0",
     "@tauri-apps/plugin-dialog": "^2.4.1",
+    "docx": "^9.7.1",
+    "fflate": "^0.8.3",
     "lucide-react": "^0.545.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",

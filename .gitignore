@@ -13,8 +13,14 @@ dist-ssr
 
 # Tauri / Rust
 src-tauri/target
+src-server/target
 Publish/.tauri-target
+Publish/.server-target
 Publish/APWikiDesktop.settings.json
+Publish/Server/backups
+Publish/Server/data
+Publish/Server/files
+Publish/Server/logs
 
 # Editor directories and files
 .vscode/*

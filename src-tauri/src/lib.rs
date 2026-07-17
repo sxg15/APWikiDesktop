@@ -2,18 +2,31 @@ use base64::{engine::general_purpose, Engine as _};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{
+    collections::{HashMap, HashSet, VecDeque},
     fs,
     io::Write,
     path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc, Mutex,
+    },
+    thread,
     time::{SystemTime, UNIX_EPOCH},
 };
+use tauri::{Emitter, Window};
 
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AppSettings {
+    library_mode: Option<String>,
     library_dir: Option<String>,
+    server_url: Option<String>,
+    auth_token: Option<String>,
+    current_user: Option<Value>,
+    last_sync_version: Option<i64>,
     display_language: Option<String>,
     fallback_language: Option<String>,
+    advanced_filter_presets: Option<Value>,
 }
 
 #[derive(Debug, Serialize)]
@@ -24,8 +37,32 @@ struct LibraryState {
     initialized: bool,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProgressEvent {
+    task_id: String,
+    task_name: String,
+    stage: String,
+    current: usize,
+    total: usize,
+    message: String,
+    done: bool,
+    failed: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExternalFile {
+    file_name: String,
+    mime: String,
+    content_base64: String,
+}
+
 const DEFAULT_LANGUAGE: &str = "zh";
 const SUPPORTED_LANGUAGES: [&str; 9] = ["zh", "en", "ja", "ko", "it", "es", "de", "pt", "ru"];
+const PROGRESS_EVENT: &str = "apwiki-progress";
+
+type ProgressReporter<'a> = Option<&'a dyn Fn(&str, usize, usize, String, bool, bool)>;
 
 #[tauri::command]
 fn get_settings() -> Result<AppSettings, String> {
@@ -43,12 +80,53 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn load_library(library_dir: String) -> Result<LibraryState, String> {
+fn load_library(
+    window: Window,
+    library_dir: String,
+    task_id: Option<String>,
+) -> Result<LibraryState, String> {
+    let task_id = task_id.unwrap_or_else(|| "library-load".to_string());
+    let reporter = |stage: &str,
+                    current: usize,
+                    total: usize,
+                    message: String,
+                    done: bool,
+                    failed: bool| {
+        let _ = window.emit(
+            PROGRESS_EVENT,
+            ProgressEvent {
+                task_id: task_id.clone(),
+                task_name: "加载资料库".to_string(),
+                stage: stage.to_string(),
+                current,
+                total,
+                message,
+                done,
+                failed,
+            },
+        );
+    };
+    let result = load_library_state(library_dir, Some(&reporter));
+    if let Err(error) = &result {
+        reporter("加载失败", 0, 1, error.clone(), false, true);
+    }
+    result
+}
+
+fn load_library_state(
+    library_dir: String,
+    progress: ProgressReporter<'_>,
+) -> Result<LibraryState, String> {
+    report_progress(progress, "准备资料库", 0, 1, "正在准备资料库", false, false);
     let initialized = library_initialized(&library_dir);
     let root = ensure_library(&library_dir)?;
+    report_progress(progress, "准备资料库", 1, 1, "资料库目录已准备", false, false);
+    let templates = read_templates_with_progress(&root.join("templates"), progress)?;
+    let entries = read_entries_with_progress(&root.join("entries"), progress)?;
+    report_progress(progress, "完成加载", 1, 1, "资料库加载完成", true, false);
     Ok(LibraryState {
-        templates: read_templates(&root.join("templates"))?,
-        entries: read_entries(&root.join("entries"))?,
+        templates,
+        entries,
         initialized,
     })
 }
@@ -187,6 +265,32 @@ fn read_library_asset(library_dir: String, asset_path: String) -> Result<String,
 }
 
 #[tauri::command]
+fn read_external_files(source_paths: Vec<String>) -> Result<Vec<ExternalFile>, String> {
+    let mut files = Vec::with_capacity(source_paths.len());
+    for source_path in source_paths {
+        let path = PathBuf::from(&source_path);
+        if !path.is_file() {
+            return Err(format!("File was not found: {source_path}"));
+        }
+        let bytes = fs::read(&path).map_err(|error| format!("Failed to read {:?}: {error}", path))?;
+        let mime = image_mime_type(&path)
+            .unwrap_or("application/octet-stream")
+            .to_string();
+        let file_name = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("asset")
+            .to_string();
+        files.push(ExternalFile {
+            file_name,
+            mime,
+            content_base64: general_purpose::STANDARD.encode(bytes),
+        });
+    }
+    Ok(files)
+}
+
+#[tauri::command]
 fn save_entry(library_dir: String, entry: Value) -> Result<(), String> {
     let root = ensure_library(&library_dir)?;
     let id = required_json_string(&entry, "id")?;
@@ -235,16 +339,40 @@ fn export_entry_markdown(
     entry_id: String,
     file_name: String,
     markdown: String,
+    export_dir: Option<String>,
 ) -> Result<String, String> {
     validate_id(&template_id)?;
     validate_id(&entry_id)?;
-    let root = ensure_library(&library_dir)?;
-    let entry_dir = root.join("entries").join(template_id).join(&entry_id);
-    fs::create_dir_all(&entry_dir)
-        .map_err(|error| format!("Failed to create {:?}: {error}", entry_dir))?;
     let safe_name = sanitize_file_name(&file_name, &entry_id);
-    let path = entry_dir.join(safe_name);
+    let path = if let Some(export_dir) = export_dir.filter(|value| !value.trim().is_empty()) {
+        let export_dir = PathBuf::from(export_dir);
+        fs::create_dir_all(&export_dir)
+            .map_err(|error| format!("Failed to create {:?}: {error}", export_dir))?;
+        export_dir.join(safe_name)
+    } else {
+        let root = ensure_library(&library_dir)?;
+        let entry_dir = root.join("entries").join(template_id).join(&entry_id);
+        fs::create_dir_all(&entry_dir)
+            .map_err(|error| format!("Failed to create {:?}: {error}", entry_dir))?;
+        entry_dir.join(safe_name)
+    };
     fs::write(&path, markdown).map_err(|error| format!("Failed to write {:?}: {error}", path))?;
+    Ok(path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn save_export_file(path: String, content_base64: String) -> Result<String, String> {
+    let path = PathBuf::from(path);
+    let bytes = general_purpose::STANDARD
+        .decode(content_base64.as_bytes())
+        .map_err(|_| "Export file content is not valid Base64.".to_string())?;
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|error| format!("Failed to create {:?}: {error}", parent))?;
+        }
+    }
+    fs::write(&path, bytes).map_err(|error| format!("Failed to write {:?}: {error}", path))?;
     Ok(path.to_string_lossy().to_string())
 }
 
@@ -261,9 +389,11 @@ pub fn run() {
             import_template_icon,
             import_entry_images,
             read_library_asset,
+            read_external_files,
             save_entry,
             delete_entry,
-            export_entry_markdown
+            export_entry_markdown,
+            save_export_file
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -455,6 +585,114 @@ fn child_folders(dir: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(folders)
 }
 
+fn report_progress(
+    progress: ProgressReporter<'_>,
+    stage: &str,
+    current: usize,
+    total: usize,
+    message: &str,
+    done: bool,
+    failed: bool,
+) {
+    if let Some(report) = progress {
+        report(stage, current, total, message.to_string(), done, failed);
+    }
+}
+
+fn parallel_read<S, R, F>(
+    sources: Vec<S>,
+    stage: &str,
+    progress: ProgressReporter<'_>,
+    read: F,
+) -> Result<Vec<(usize, R)>, String>
+where
+    S: Send,
+    R: Send,
+    F: Fn(S) -> Result<R, String> + Sync,
+{
+    let total = sources.len();
+    if total == 0 {
+        return Ok(Vec::new());
+    }
+
+    let workers = thread::available_parallelism()
+        .map(|count| count.get())
+        .unwrap_or(4)
+        .clamp(1, total);
+    let queue = Arc::new(Mutex::new(
+        sources
+            .into_iter()
+            .enumerate()
+            .collect::<VecDeque<(usize, S)>>(),
+    ));
+    let cancelled = AtomicBool::new(false);
+    let (sender, receiver) = mpsc::channel::<(usize, Result<R, String>)>();
+
+    thread::scope(|scope| {
+        for _ in 0..workers {
+            let queue = Arc::clone(&queue);
+            let sender = sender.clone();
+            let cancelled = &cancelled;
+            let read = &read;
+            scope.spawn(move || loop {
+                if cancelled.load(Ordering::Relaxed) {
+                    break;
+                }
+                let job = {
+                    let mut queue = queue
+                        .lock()
+                        .expect("parallel read queue should not be poisoned");
+                    queue.pop_front()
+                };
+                let Some((index, source)) = job else {
+                    break;
+                };
+                let result = read(source);
+                let failed = result.is_err();
+                if sender.send((index, result)).is_err() {
+                    break;
+                }
+                if failed {
+                    cancelled.store(true, Ordering::Relaxed);
+                    break;
+                }
+            });
+        }
+        drop(sender);
+
+        let mut completed = 0;
+        let mut values = Vec::with_capacity(total);
+        let mut first_error = None;
+        for (index, result) in receiver {
+            completed += 1;
+            match result {
+                Ok(value) => values.push((index, value)),
+                Err(error) => {
+                    if first_error.is_none() {
+                        cancelled.store(true, Ordering::Relaxed);
+                        first_error = Some(error);
+                    }
+                }
+            }
+            report_progress(
+                progress,
+                stage,
+                completed,
+                total,
+                &format!("{stage} {completed}/{total}"),
+                false,
+                first_error.is_some(),
+            );
+        }
+        if let Some(error) = first_error {
+            Err(error)
+        } else {
+            values.sort_by_key(|(index, _)| *index);
+            Ok(values)
+        }
+    })
+}
+
 fn object_without_keys(value: &Value, keys: &[&str]) -> Value {
     let object = value
         .as_object()
@@ -585,27 +823,87 @@ fn write_language_files(
     Ok(())
 }
 
-fn read_templates(templates_dir: &Path) -> Result<Vec<Value>, String> {
+enum TemplateReadSource {
+    Folder(PathBuf),
+    LegacyFile(PathBuf),
+}
+
+struct TemplateReadResult {
+    id: String,
+    value: Value,
+    folder_backed: bool,
+}
+
+fn read_templates_with_progress(
+    templates_dir: &Path,
+    progress: ProgressReporter<'_>,
+) -> Result<Vec<Value>, String> {
     if !templates_dir.exists() {
         return Ok(Vec::new());
     }
-    let mut templates = Vec::new();
-    let mut folder_ids = Vec::new();
+    report_progress(
+        progress,
+        "扫描知识类型",
+        0,
+        0,
+        "正在扫描知识类型",
+        false,
+        false,
+    );
+    let mut sources = Vec::new();
     for folder in child_folders(templates_dir)? {
-        let template = read_template_folder(&folder)?;
-        if let Some(id) = template.get("id").and_then(Value::as_str) {
-            folder_ids.push(id.to_string());
-        }
-        templates.push(template);
+        sources.push(TemplateReadSource::Folder(folder));
     }
     for file in json_files(templates_dir)? {
-        let mut template = read_json::<Value>(&file)?;
-        let id = ensure_id_from_path(&mut template, &file)?;
-        if !folder_ids.contains(&id) {
-            templates.push(template);
-        }
+        sources.push(TemplateReadSource::LegacyFile(file));
     }
-    Ok(templates)
+    report_progress(
+        progress,
+        "读取知识类型",
+        0,
+        sources.len(),
+        &format!("读取知识类型 0/{}", sources.len()),
+        false,
+        false,
+    );
+    let results = parallel_read(sources, "读取知识类型", progress, |source| match source {
+        TemplateReadSource::Folder(folder) => {
+            let value = read_template_folder(&folder)?;
+            let id = value
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| format!("Template {:?} is missing id.", folder))?
+                .to_string();
+            Ok(TemplateReadResult {
+                id,
+                value,
+                folder_backed: true,
+            })
+        }
+        TemplateReadSource::LegacyFile(file) => {
+            let mut value = read_json::<Value>(&file)?;
+            let id = ensure_id_from_path(&mut value, &file)?;
+            Ok(TemplateReadResult {
+                id,
+                value,
+                folder_backed: false,
+            })
+        }
+    })?;
+    let folder_ids = results
+        .iter()
+        .filter_map(|(_, result)| result.folder_backed.then_some(result.id.clone()))
+        .collect::<HashSet<_>>();
+    Ok(results
+        .into_iter()
+        .filter_map(|(_, result)| {
+            if !result.folder_backed && folder_ids.contains(&result.id) {
+                None
+            } else {
+                Some(result.value)
+            }
+        })
+        .collect())
 }
 
 fn read_template_folder(folder: &Path) -> Result<Value, String> {
@@ -733,48 +1031,122 @@ fn value_as_object_mut(value: &mut Value) -> Result<&mut Map<String, Value>, Str
         .ok_or_else(|| "Expected JSON object.".to_string())
 }
 
-fn read_entries(entries_dir: &Path) -> Result<Vec<Value>, String> {
+enum EntryReadSource {
+    Folder {
+        folder: PathBuf,
+        template_id: String,
+    },
+    LegacyFile {
+        file: PathBuf,
+        template_id: String,
+    },
+}
+
+struct EntryReadResult {
+    template_id: String,
+    id: String,
+    value: Value,
+    folder_backed: bool,
+}
+
+fn read_entries_with_progress(
+    entries_dir: &Path,
+    progress: ProgressReporter<'_>,
+) -> Result<Vec<Value>, String> {
     if !entries_dir.exists() {
         return Ok(Vec::new());
     }
-    let mut entries = Vec::new();
-    for dir in fs::read_dir(entries_dir)
-        .map_err(|error| format!("Failed to read {:?}: {error}", entries_dir))?
-    {
-        let dir = dir
-            .map_err(|error| format!("Failed to read entry folder: {error}"))?
-            .path();
-        if dir.is_dir() {
-            entries.extend(read_template_entries(&dir)?);
+    report_progress(
+        progress,
+        "扫描知识条目",
+        0,
+        0,
+        "正在扫描知识条目",
+        false,
+        false,
+    );
+    let mut sources = Vec::new();
+    for template_dir in child_folders(entries_dir)? {
+        let template_id = template_dir
+            .file_name()
+            .and_then(|value| value.to_str())
+            .ok_or_else(|| format!("Failed to infer template id from {:?}", template_dir))?
+            .to_string();
+        for folder in child_folders(&template_dir)? {
+            sources.push(EntryReadSource::Folder {
+                folder,
+                template_id: template_id.clone(),
+            });
+        }
+        for file in json_files(&template_dir)? {
+            sources.push(EntryReadSource::LegacyFile {
+                file,
+                template_id: template_id.clone(),
+            });
         }
     }
-    Ok(entries)
-}
-
-fn read_template_entries(template_dir: &Path) -> Result<Vec<Value>, String> {
-    let template_id = template_dir
-        .file_name()
-        .and_then(|value| value.to_str())
-        .ok_or_else(|| format!("Failed to infer template id from {:?}", template_dir))?
-        .to_string();
-    let mut entries = Vec::new();
-    let mut folder_ids = Vec::new();
-    for folder in child_folders(template_dir)? {
-        let entry = read_entry_folder(&folder, &template_id)?;
-        if let Some(id) = entry.get("id").and_then(Value::as_str) {
-            folder_ids.push(id.to_string());
+    report_progress(
+        progress,
+        "读取知识条目",
+        0,
+        sources.len(),
+        &format!("读取知识条目 0/{}", sources.len()),
+        false,
+        false,
+    );
+    let results = parallel_read(sources, "读取知识条目", progress, |source| match source {
+        EntryReadSource::Folder {
+            folder,
+            template_id,
+        } => {
+            let value = read_entry_folder(&folder, &template_id)?;
+            let id = value
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| format!("Entry {:?} is missing id.", folder))?
+                .to_string();
+            Ok(EntryReadResult {
+                template_id,
+                id,
+                value,
+                folder_backed: true,
+            })
         }
-        entries.push(entry);
-    }
-    for file in json_files(template_dir)? {
-        let mut entry = read_json::<Value>(&file)?;
-        let id = ensure_id_from_path(&mut entry, &file)?;
-        set_string_if_missing(&mut entry, "templateId", template_id.clone());
-        if !folder_ids.contains(&id) {
-            entries.push(entry);
+        EntryReadSource::LegacyFile { file, template_id } => {
+            let mut value = read_json::<Value>(&file)?;
+            let id = ensure_id_from_path(&mut value, &file)?;
+            set_string_if_missing(&mut value, "templateId", template_id.clone());
+            Ok(EntryReadResult {
+                template_id,
+                id,
+                value,
+                folder_backed: false,
+            })
+        }
+    })?;
+    let mut folder_ids_by_template = HashMap::<String, HashSet<String>>::new();
+    for (_, result) in &results {
+        if result.folder_backed {
+            folder_ids_by_template
+                .entry(result.template_id.clone())
+                .or_default()
+                .insert(result.id.clone());
         }
     }
-    Ok(entries)
+    Ok(results
+        .into_iter()
+        .filter_map(|(_, result)| {
+            let duplicate_legacy = !result.folder_backed
+                && folder_ids_by_template
+                    .get(&result.template_id)
+                    .is_some_and(|ids| ids.contains(&result.id));
+            if duplicate_legacy {
+                None
+            } else {
+                Some(result.value)
+            }
+        })
+        .collect())
 }
 
 fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, String> {
@@ -839,6 +1211,7 @@ fn sanitize_file_name(file_name: &str, fallback: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::sync::{Arc, Mutex};
 
     #[test]
     fn saves_loads_and_exports_library_files() {
@@ -889,8 +1262,27 @@ mod tests {
             "entry-1".to_string(),
             "攻击_近战_单体.md".to_string(),
             "# 攻击_近战_单体".to_string(),
+            None,
         )
         .expect("markdown should be exported");
+        let export_dir = root.join("selected-exports");
+        let custom_exported = export_entry_markdown(
+            library_dir.clone(),
+            "tile".to_string(),
+            "entry-1".to_string(),
+            "Melee Attack_en.md".to_string(),
+            "# Melee Attack".to_string(),
+            Some(export_dir.to_string_lossy().to_string()),
+        )
+        .expect("markdown should be exported to selected folder");
+        let binary_export = save_export_file(
+            root.join("selected-exports")
+                .join("wiki.xlsx")
+                .to_string_lossy()
+                .to_string(),
+            general_purpose::STANDARD.encode([0u8, 1, 2, 3]),
+        )
+        .expect("binary export should be written");
         let source_icon = root.join("source-icon.png");
         fs::write(&source_icon, [137, 80, 78, 71]).expect("test icon should be written");
         let icon_asset = import_template_icon(
@@ -918,7 +1310,7 @@ mod tests {
         let frame_data_url = read_library_asset(library_dir.clone(), frame_assets[0].clone())
             .expect("entry image should be readable");
 
-        let loaded = load_library(library_dir).expect("library should load");
+        let loaded = load_library_state(library_dir, None).expect("library should load");
         assert_eq!(loaded.templates.len(), 1);
         assert_eq!(loaded.entries.len(), 1);
         assert!(loaded.initialized);
@@ -930,6 +1322,15 @@ mod tests {
             "Melee Attack"
         );
         assert!(PathBuf::from(exported).exists());
+        assert_eq!(PathBuf::from(&custom_exported).parent(), Some(export_dir.as_path()));
+        assert_eq!(
+            fs::read_to_string(&custom_exported).expect("custom export should be readable"),
+            "# Melee Attack"
+        );
+        assert_eq!(
+            fs::read(binary_export).expect("binary export should be readable"),
+            vec![0u8, 1, 2, 3]
+        );
         assert!(!root.join("templates").join("tile.json").exists());
         assert!(root
             .join("templates")
@@ -980,5 +1381,78 @@ mod tests {
         assert!(frame_data_url.starts_with("data:image/svg+xml;base64,"));
 
         fs::remove_dir_all(root).expect("test library should be cleaned");
+    }
+
+    #[test]
+    fn reports_library_load_progress_and_json_errors() {
+        let root = std::env::temp_dir().join(format!(
+            "apwiki-progress-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let library_dir = root.to_string_lossy().to_string();
+        save_template(
+            library_dir.clone(),
+            json!({
+                "id": "tile",
+                "name": "瓦片",
+                "description": "",
+                "fields": [],
+                "markdownTemplate": ""
+            }),
+        )
+        .expect("template should be saved");
+        save_entry(
+            library_dir.clone(),
+            json!({
+                "id": "entry-1",
+                "templateId": "tile",
+                "title": "测试",
+                "values": {}
+            }),
+        )
+        .expect("entry should be saved");
+
+        let events = Arc::new(Mutex::new(Vec::<String>::new()));
+        let events_for_reporter = Arc::clone(&events);
+        let reporter = move |stage: &str,
+                             current: usize,
+                             total: usize,
+                             _message: String,
+                             done: bool,
+                             failed: bool| {
+            events_for_reporter.lock().unwrap().push(format!(
+                "{stage}:{current}/{total}:done={done}:failed={failed}"
+            ));
+        };
+        let loaded = load_library_state(library_dir.clone(), Some(&reporter))
+            .expect("library should load with progress");
+        assert_eq!(loaded.templates.len(), 1);
+        assert_eq!(loaded.entries.len(), 1);
+        let events = events.lock().unwrap();
+        assert!(events.iter().any(|event| event.starts_with("读取知识类型:")));
+        assert!(events.iter().any(|event| event.starts_with("读取知识条目:")));
+        assert!(events
+            .iter()
+            .any(|event| event == "完成加载:1/1:done=true:failed=false"));
+
+        let broken_root = std::env::temp_dir().join(format!(
+            "apwiki-progress-broken-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&broken_root);
+        fs::create_dir_all(broken_root.join("templates").join("broken"))
+            .expect("broken template folder should be created");
+        fs::write(
+            broken_root.join("templates").join("broken").join("template.json"),
+            "{",
+        )
+        .expect("broken json should be written");
+        let error = load_library_state(broken_root.to_string_lossy().to_string(), None)
+            .expect_err("broken json should fail loading");
+        assert!(error.contains("Invalid JSON"));
+
+        fs::remove_dir_all(root).expect("test library should be cleaned");
+        fs::remove_dir_all(broken_root).expect("broken test library should be cleaned");
     }
 }

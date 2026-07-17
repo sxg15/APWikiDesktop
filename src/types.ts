@@ -52,6 +52,7 @@ export interface TemplateGroupOption {
 
 export interface KnowledgeTemplate {
   id: string;
+  syncVersion?: number;
   name: string;
   description: string;
   icon?: string;
@@ -61,6 +62,7 @@ export interface KnowledgeTemplate {
   descriptionFieldId?: string;
   color: string;
   fields: FieldDefinition[];
+  exportDisabledFieldIds?: string[];
   optionSets?: TemplateOptionSet[];
   groupOptions?: TemplateGroupOption[];
   markdownTemplate: string;
@@ -102,6 +104,7 @@ export interface TileSizeValue {
 
 export interface KnowledgeEntry {
   id: string;
+  syncVersion?: number;
   templateId: string;
   title: string;
   groupIds?: string[];
@@ -116,14 +119,131 @@ export interface KnowledgeEntryTranslation {
   values?: Record<string, unknown>;
 }
 
+export type AdvancedFieldFilterOperator =
+  | "contains"
+  | "notContains"
+  | "empty"
+  | "notEmpty"
+  | "containsAny"
+  | "containsAll"
+  | "excludes"
+  | "equals"
+  | "min"
+  | "max";
+
+export interface AdvancedFieldFilter {
+  fieldId: string;
+  operator: AdvancedFieldFilterOperator;
+  value?: string;
+  values?: string[];
+  booleanValue?: boolean;
+  numberValue?: number;
+}
+
+export interface AdvancedCompletenessFilter {
+  missingRequired?: boolean;
+  mostlyEmpty?: boolean;
+  missingDescription?: boolean;
+  missingExample?: boolean;
+  currentLanguageEmpty?: boolean;
+  anyLanguageIncomplete?: boolean;
+}
+
+export interface AdvancedParameterFilter {
+  name: string;
+  type: string;
+  required: "any" | "hasRequired" | "noRequired";
+  returns: "any" | "hasReturns" | "missingReturns";
+  description: "any" | "hasMissingDescription" | "allDescriptionsFilled";
+}
+
+export type AdvancedMediaFilter =
+  | "any"
+  | "hasMedia"
+  | "missingMedia"
+  | "hasMultiFrame";
+
+export interface AdvancedDateRangeFilter {
+  createdFrom?: string;
+  createdTo?: string;
+  updatedFrom?: string;
+  updatedTo?: string;
+}
+
+export type AdvancedSortKey =
+  | "updatedAt"
+  | "createdAt"
+  | "title"
+  | "completeness";
+
+export type AdvancedSortDirection = "asc" | "desc";
+
+export interface AdvancedEntryFilterState {
+  groupIds: string[];
+  fieldFilters: Record<string, AdvancedFieldFilter>;
+  completeness: AdvancedCompletenessFilter;
+  parameter: AdvancedParameterFilter;
+  media: AdvancedMediaFilter;
+  dates: AdvancedDateRangeFilter;
+  sortKey: AdvancedSortKey;
+  sortDirection: AdvancedSortDirection;
+}
+
+export interface AdvancedFilterPreset {
+  id: string;
+  name: string;
+  filters: AdvancedEntryFilterState;
+  updatedAt: string;
+}
+
+export type AdvancedFilterPresetMap = Record<string, AdvancedFilterPreset[]>;
+
 export interface LibraryState {
   templates: KnowledgeTemplate[];
   entries: KnowledgeEntry[];
   initialized?: boolean;
 }
 
+export interface ProgressTask {
+  id: string;
+  name: string;
+  stage: string;
+  current: number;
+  total: number;
+  message: string;
+  done: boolean;
+  failed: boolean;
+  updatedAt: number;
+}
+
 export interface AppSettings {
+  libraryMode?: "local" | "remote";
   libraryDir?: string;
+  serverUrl?: string;
+  authToken?: string;
+  currentUser?: AuthUser;
+  lastSyncVersion?: number;
   displayLanguage?: LanguageCode;
   fallbackLanguage?: LanguageCode;
+  advancedFilterPresets?: AdvancedFilterPresetMap;
+}
+
+export interface AuthUser {
+  id: string;
+  username: string;
+  role: "admin" | "editor";
+  disabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AuthSession {
+  token: string;
+  user: AuthUser;
+}
+
+export interface SyncStatus {
+  mode: "local" | "remote";
+  state: "idle" | "syncing" | "offline" | "conflict" | "error";
+  text: string;
 }

@@ -1,10 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
+import { listen } from "@tauri-apps/api/event";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   AppSettings,
+  AuthSession,
+  AuthUser,
   KnowledgeEntry,
   KnowledgeTemplate,
   LibraryState,
+  ProgressTask,
 } from "./types";
 
 declare global {
@@ -13,11 +17,139 @@ declare global {
   }
 }
 
+type LibraryMode = "local" | "remote";
+
+interface RuntimeAccess {
+  mode: LibraryMode;
+  serverUrl?: string;
+  authToken?: string;
+}
+
+interface ProgressEventPayload {
+  taskId: string;
+  taskName: string;
+  stage: string;
+  current: number;
+  total: number;
+  message: string;
+  done: boolean;
+  failed: boolean;
+}
+
+interface RemoteChange {
+  version: number;
+  kind: "template" | "entry";
+  objectId: string;
+  op: "upsert" | "delete";
+  value?: KnowledgeTemplate | KnowledgeEntry;
+  deleted: boolean;
+}
+
+interface RemoteCache {
+  version: number;
+  state: LibraryState;
+  pendingOps: RemotePushOp[];
+}
+
+interface RemotePushOp {
+  kind: "template" | "entry";
+  op: "upsert" | "delete";
+  id: string;
+  baseVersion: number;
+  value?: KnowledgeTemplate | KnowledgeEntry;
+  force?: boolean;
+}
+
+interface RemotePushResult {
+  id: string;
+  kind: "template" | "entry";
+  op: "upsert" | "delete";
+  status: "ok" | "conflict";
+  version?: number;
+  value?: KnowledgeTemplate | KnowledgeEntry;
+  current?: KnowledgeTemplate | KnowledgeEntry;
+  currentVersion?: number;
+  message?: string;
+}
+
+interface ExternalFile {
+  fileName: string;
+  mime: string;
+  contentBase64: string;
+}
+
+interface UploadResponse {
+  assetPath: string;
+  hash: string;
+  mime: string;
+  size: number;
+}
+
 const isTauri = () => Boolean(window.__TAURI_INTERNALS__);
 const settingsKey = "ap-wiki.settings";
+const progressEventName = "apwiki-progress";
+const assetCache = new Map<string, Promise<string>>();
+const remoteCachePrefix = "ap-wiki.remote-cache.";
+const syncStateEvent = "apwiki-sync-state";
+let runtimeAccess: RuntimeAccess = { mode: "local" };
+
+class RemoteHttpError extends Error {
+  status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export function configureLibraryAccess(settings: AppSettings) {
+  runtimeAccess = {
+    mode: settings.libraryMode === "remote" ? "remote" : "local",
+    serverUrl: normalizeServerUrl(settings.serverUrl),
+    authToken: settings.authToken,
+  };
+}
+
+export function currentLibraryAccess() {
+  return { ...runtimeAccess };
+}
+
+function emitSyncState(state: "synced" | "offline" | "conflict" | "syncing", text: string) {
+  window.dispatchEvent(
+    new CustomEvent(syncStateEvent, {
+      detail: { state, text },
+    }),
+  );
+}
+
+function isRemoteMode() {
+  return Boolean(
+    runtimeAccess.mode === "remote" &&
+      runtimeAccess.serverUrl &&
+      runtimeAccess.authToken,
+  );
+}
 
 function browserLibraryKey(libraryDir: string) {
   return `ap-wiki.library.${libraryDir || "preview"}`;
+}
+
+function remoteCacheKey(serverUrl = runtimeAccess.serverUrl ?? "") {
+  return `${remoteCachePrefix}${serverUrl}`;
+}
+
+function normalizeServerUrl(value?: string) {
+  const trimmed = value?.trim();
+  if (!trimmed) return undefined;
+  return trimmed.replace(/\/+$/, "");
+}
+
+function browserPromptOrFallback(message: string, fallback: string) {
+  try {
+    return window.prompt(message, fallback) ?? undefined;
+  } catch {
+    return fallback;
+  }
 }
 
 export async function chooseLibraryDirectory() {
@@ -29,13 +161,62 @@ export async function chooseLibraryDirectory() {
     });
     return typeof selected === "string" ? selected : undefined;
   }
-  return window.prompt("浏览器预览模式：输入资料库目录名称", "BrowserPreview") ?? undefined;
+  return browserPromptOrFallback(
+    "浏览器预览模式：输入资料库目录名称",
+    "BrowserPreview",
+  );
+}
+
+export async function chooseExportDirectory() {
+  if (isTauri()) {
+    const selected = await open({
+      directory: true,
+      multiple: false,
+      title: "选择导出目录",
+    });
+    return typeof selected === "string" ? selected : undefined;
+  }
+  return browserPromptOrFallback(
+    "浏览器预览模式：输入导出目录名称",
+    "Exports",
+  );
+}
+
+export async function chooseExportFile(
+  defaultFileName: string,
+  title: string,
+  extension: string,
+) {
+  const normalizedExtension = extension.replace(/^\./, "");
+  if (isTauri()) {
+    const selected = await save({
+      defaultPath: defaultFileName,
+      filters: [
+        {
+          name: normalizedExtension.toUpperCase(),
+          extensions: [normalizedExtension],
+        },
+      ],
+      title,
+    });
+    return typeof selected === "string" ? selected : undefined;
+  }
+  return browserPromptOrFallback(
+    `浏览器预览模式：输入导出文件名（.${normalizedExtension}）`,
+    defaultFileName,
+  );
 }
 
 export async function importTemplateIcon(
   libraryDir: string,
   templateId: string,
 ) {
+  if (isRemoteMode()) {
+    const files = await chooseUploadFiles(false, "选择知识类型图标");
+    if (!files.length) return undefined;
+    return uploadRemoteFile(files[0]);
+  }
+
   if (isTauri()) {
     const selected = await open({
       directory: false,
@@ -67,6 +248,18 @@ export async function importEntryImages(
   fieldId: string,
   multiple: boolean,
 ) {
+  if (isRemoteMode()) {
+    const files = await chooseUploadFiles(
+      multiple,
+      multiple ? "选择富图片序列帧" : "选择富图片单帧",
+    );
+    const uploaded = [];
+    for (const file of files) {
+      uploaded.push(await uploadRemoteFile(file));
+    }
+    return uploaded;
+  }
+
   if (isTauri()) {
     const selected = await open({
       directory: false,
@@ -100,25 +293,765 @@ export async function importEntryImages(
 export async function loadLibraryAsset(libraryDir: string, assetPath?: string) {
   if (!assetPath) return "";
   if (/^(data:|blob:|https?:)/.test(assetPath)) return assetPath;
+  const cacheKey = `${isRemoteMode() ? runtimeAccess.serverUrl : libraryDir}\u0000${assetPath}`;
+  const cached = assetCache.get(cacheKey);
+  if (cached) return cached;
+  if (isRemoteMode() && assetPath.startsWith("files/")) {
+    const pending = loadRemoteAsset(assetPath).catch((error) => {
+      assetCache.delete(cacheKey);
+      throw error;
+    });
+    assetCache.set(cacheKey, pending);
+    return pending;
+  }
   if (isTauri()) {
-    return invoke<string>("read_library_asset", {
+    const pending = invoke<string>("read_library_asset", {
       assetPath,
       libraryDir,
+    }).catch((error) => {
+      assetCache.delete(cacheKey);
+      throw error;
     });
+    assetCache.set(cacheKey, pending);
+    return pending;
   }
   return assetPath;
+}
+
+export async function loadLibraryAssetBytes(libraryDir: string, assetPath: string) {
+  const source = await loadLibraryAsset(libraryDir, assetPath);
+  const response = await fetch(source);
+  const blob = await response.blob();
+  return {
+    bytes: new Uint8Array(await blob.arrayBuffer()),
+    mime: blob.type || mimeFromName(assetPath),
+  };
 }
 
 export async function loadTemplateIcon(libraryDir: string, iconImage?: string) {
   return loadLibraryAsset(libraryDir, iconImage);
 }
 
+export function clearLibraryAssetCache(libraryDir?: string) {
+  if (!libraryDir) {
+    assetCache.clear();
+    return;
+  }
+  const prefix = `${libraryDir}\u0000`;
+  for (const key of assetCache.keys()) {
+    if (key.startsWith(prefix)) {
+      assetCache.delete(key);
+    }
+  }
+}
+
 export async function getSettings(): Promise<AppSettings> {
   if (isTauri()) {
-    return invoke<AppSettings>("get_settings");
+    const settings = await invoke<AppSettings>("get_settings");
+    configureLibraryAccess(settings);
+    return settings;
   }
   const raw = localStorage.getItem(settingsKey);
-  return raw ? JSON.parse(raw) : {};
+  const settings = raw ? JSON.parse(raw) : {};
+  configureLibraryAccess(settings);
+  return settings;
+}
+
+export async function saveSettings(settings: AppSettings) {
+  configureLibraryAccess(settings);
+  if (isTauri()) {
+    await invoke("save_settings", { settings });
+    return;
+  }
+  localStorage.setItem(settingsKey, JSON.stringify(settings));
+}
+
+export async function registerRemote(
+  serverUrl: string,
+  username: string,
+  password: string,
+) {
+  return authRemote("register", serverUrl, username, password);
+}
+
+export async function loginRemote(
+  serverUrl: string,
+  username: string,
+  password: string,
+) {
+  return authRemote("login", serverUrl, username, password);
+}
+
+export async function getRemoteUsers() {
+  return remoteFetch<AuthUser[]>("/api/users");
+}
+
+export async function updateRemoteUser(
+  userId: string,
+  patch: Partial<{ role: AuthUser["role"]; disabled: boolean; password: string }>,
+) {
+  return remoteFetch<AuthUser>(`/api/users/${encodeURIComponent(userId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  });
+}
+
+function makeProgressTask(payload: ProgressEventPayload): ProgressTask {
+  return {
+    id: payload.taskId,
+    name: payload.taskName,
+    stage: payload.stage,
+    current: payload.current,
+    total: payload.total,
+    message: payload.message,
+    done: payload.done,
+    failed: payload.failed,
+    updatedAt: Date.now(),
+  };
+}
+
+function makeTaskId(prefix: string) {
+  return `${prefix}-${Date.now().toString(36)}-${Math.random()
+    .toString(36)
+    .slice(2, 8)}`;
+}
+
+function delay(ms: number) {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+export async function loadLibraryWithProgress(
+  libraryDir: string,
+  onProgress?: (task: ProgressTask) => void,
+): Promise<LibraryState> {
+  if (isRemoteMode()) {
+    return loadRemoteLibraryWithProgress(onProgress);
+  }
+
+  const taskId = makeTaskId("library-load");
+  if (isTauri()) {
+    const unlisten = onProgress
+      ? await listen<ProgressEventPayload>(progressEventName, (event) => {
+          if (event.payload.taskId !== taskId) return;
+          onProgress(makeProgressTask(event.payload));
+        })
+      : undefined;
+    try {
+      return await invoke<LibraryState>("load_library", { libraryDir, taskId });
+    } catch (error) {
+      onProgress?.({
+        id: taskId,
+        name: "加载资料库",
+        stage: "加载失败",
+        current: 0,
+        total: 1,
+        message: String(error),
+        done: false,
+        failed: true,
+        updatedAt: Date.now(),
+      });
+      throw error;
+    } finally {
+      unlisten?.();
+    }
+  }
+  const emit = (
+    stage: string,
+    current: number,
+    total: number,
+    message: string,
+    done = false,
+    failed = false,
+  ) =>
+    onProgress?.({
+      id: taskId,
+      name: "加载资料库",
+      stage,
+      current,
+      total,
+      message,
+      done,
+      failed,
+      updatedAt: Date.now(),
+    });
+  emit("准备资料库", 0, 1, "正在准备资料库");
+  await delay(16);
+  const raw = localStorage.getItem(browserLibraryKey(libraryDir));
+  emit("读取资料库", 1, 2, "正在读取浏览器预览资料");
+  await delay(16);
+  const state = raw
+    ? JSON.parse(raw)
+    : { templates: [], entries: [], initialized: false };
+  emit("完成加载", 1, 1, "资料库加载完成", true);
+  return state;
+}
+
+export async function loadLibrary(libraryDir: string): Promise<LibraryState> {
+  return loadLibraryWithProgress(libraryDir);
+}
+
+export async function saveTemplate(libraryDir: string, template: KnowledgeTemplate) {
+  if (isRemoteMode()) {
+    const saved = await pushRemoteObject("template", template);
+    Object.assign(template, saved);
+    return;
+  }
+  if (isTauri()) {
+    await invoke("save_template", { libraryDir, template });
+    return;
+  }
+  const state = await loadLibrary(libraryDir);
+  const exists = state.templates.some((item) => item.id === template.id);
+  const next = exists
+    ? state.templates.map((item) => (item.id === template.id ? template : item))
+    : [...state.templates, template];
+  localStorage.setItem(
+    browserLibraryKey(libraryDir),
+    JSON.stringify({ ...state, templates: next, initialized: true }),
+  );
+}
+
+export async function deleteTemplate(libraryDir: string, templateId: string) {
+  if (isRemoteMode()) {
+    const cache = readRemoteCache();
+    const template = cache.state.templates.find((item) => item.id === templateId);
+    await pushRemoteDelete("template", templateId, template?.syncVersion ?? 0);
+    const relatedEntries = cache.state.entries.filter(
+      (entry) => entry.templateId === templateId,
+    );
+    for (const entry of relatedEntries) {
+      await pushRemoteDelete("entry", entry.id, entry.syncVersion ?? 0);
+    }
+    return;
+  }
+  if (isTauri()) {
+    await invoke("delete_template", { libraryDir, templateId });
+    return;
+  }
+  const state = await loadLibrary(libraryDir);
+  localStorage.setItem(
+    browserLibraryKey(libraryDir),
+    JSON.stringify({
+      ...state,
+      templates: state.templates.filter((item) => item.id !== templateId),
+      entries: state.entries.filter((item) => item.templateId !== templateId),
+      initialized: true,
+    }),
+  );
+}
+
+export async function saveEntry(libraryDir: string, entry: KnowledgeEntry) {
+  if (isRemoteMode()) {
+    const saved = await pushRemoteObject("entry", entry);
+    Object.assign(entry, saved);
+    return;
+  }
+  if (isTauri()) {
+    await invoke("save_entry", { libraryDir, entry });
+    return;
+  }
+  const state = await loadLibrary(libraryDir);
+  const next = [...state.entries.filter((item) => item.id !== entry.id), entry];
+  localStorage.setItem(
+    browserLibraryKey(libraryDir),
+    JSON.stringify({ ...state, entries: next, initialized: true }),
+  );
+}
+
+export async function deleteEntry(
+  libraryDir: string,
+  templateId: string,
+  entryId: string,
+) {
+  if (isRemoteMode()) {
+    const cache = readRemoteCache();
+    const entry = cache.state.entries.find((item) => item.id === entryId);
+    await pushRemoteDelete("entry", entryId, entry?.syncVersion ?? 0);
+    return;
+  }
+  if (isTauri()) {
+    await invoke("delete_entry", { libraryDir, templateId, entryId });
+    return;
+  }
+  const state = await loadLibrary(libraryDir);
+  localStorage.setItem(
+    browserLibraryKey(libraryDir),
+    JSON.stringify({
+      ...state,
+      entries: state.entries.filter((item) => item.id !== entryId),
+    }),
+  );
+}
+
+export async function exportEntryMarkdown(
+  libraryDir: string,
+  templateId: string,
+  entryId: string,
+  fileName: string,
+  markdown: string,
+  exportDir?: string,
+) {
+  if (!isRemoteMode() && isTauri()) {
+    return invoke<string>("export_entry_markdown", {
+      exportDir,
+      libraryDir,
+      templateId,
+      entryId,
+      fileName,
+      markdown,
+    });
+  }
+  const blob = new Blob([markdown], { type: "text/markdown;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = fileName;
+  anchor.click();
+  URL.revokeObjectURL(url);
+  return exportDir ? `${exportDir}/${fileName}` : fileName;
+}
+
+export async function saveExportFile(
+  path: string,
+  fileName: string,
+  bytes: Uint8Array,
+  mime: string,
+) {
+  if (isTauri()) {
+    return invoke<string>("save_export_file", {
+      contentBase64: bytesToBase64(bytes),
+      path,
+    });
+  }
+  const blob = new Blob([bytesToArrayBuffer(bytes)], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = fileName;
+  anchor.click();
+  URL.revokeObjectURL(url);
+  return path || fileName;
+}
+
+async function authRemote(
+  action: "login" | "register",
+  serverUrl: string,
+  username: string,
+  password: string,
+) {
+  const normalized = normalizeServerUrl(serverUrl);
+  if (!normalized) throw new Error("请填写服务器地址。");
+  const response = await fetch(`${normalized}/api/auth/${action}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username, password }),
+  });
+  if (!response.ok) throw new Error(await responseError(response));
+  const session = (await response.json()) as AuthSession;
+  configureLibraryAccess({
+    libraryMode: "remote",
+    serverUrl: normalized,
+    authToken: session.token,
+  });
+  return session;
+}
+
+async function remoteFetch<T>(path: string, init: RequestInit = {}) {
+  if (!runtimeAccess.serverUrl || !runtimeAccess.authToken) {
+    throw new Error("请先登录协作服务器。");
+  }
+  const headers = new Headers(init.headers);
+  headers.set("Authorization", `Bearer ${runtimeAccess.authToken}`);
+  if (init.body && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  const response = await fetch(`${runtimeAccess.serverUrl}${path}`, {
+    ...init,
+    headers,
+  });
+  if (!response.ok) {
+    throw new RemoteHttpError(response.status, await responseError(response));
+  }
+  return (await response.json()) as T;
+}
+
+async function responseError(response: Response) {
+  try {
+    const body = await response.json();
+    return body?.message ? String(body.message) : response.statusText;
+  } catch {
+    return response.statusText;
+  }
+}
+
+async function loadRemoteLibraryWithProgress(onProgress?: (task: ProgressTask) => void) {
+  const taskId = makeTaskId("remote-load");
+  const emit = (
+    stage: string,
+    current: number,
+    total: number,
+    message: string,
+    done = false,
+    failed = false,
+  ) =>
+    onProgress?.({
+      id: taskId,
+      name: "同步资料库",
+      stage,
+      current,
+      total,
+      message,
+      done,
+      failed,
+      updatedAt: Date.now(),
+    });
+  const cache = readRemoteCache();
+  emit("连接服务器", 0, 2, "正在连接协作服务器");
+  emitSyncState("syncing", "正在同步");
+  try {
+    await flushPendingRemoteOps();
+    const response = await remoteFetch<{
+      currentVersion: number;
+      changes: RemoteChange[];
+    }>(`/api/sync?since=${readRemoteCache().version}`);
+    emit("应用更新", 1, 2, `收到 ${response.changes.length} 个更新`);
+    const next = applyRemoteChanges(readRemoteCache(), response.changes, response.currentVersion);
+    writeRemoteCache(next);
+    emitSyncState("synced", "已同步");
+    emit("完成同步", 2, 2, "资料库已同步", true);
+    return next.state;
+  } catch (error) {
+    if (cache.version > 0 || cache.state.templates.length || cache.state.entries.length) {
+      emitSyncState("offline", "离线待同步");
+      emit("离线缓存", 1, 1, "服务器暂时不可用，已载入本机缓存", true, true);
+      return cache.state;
+    }
+    emit("同步失败", 0, 1, String(error), false, true);
+    throw error;
+  }
+}
+
+function readRemoteCache(): RemoteCache {
+  const raw = localStorage.getItem(remoteCacheKey());
+  if (!raw) {
+    return {
+      version: 0,
+      state: { templates: [], entries: [], initialized: false },
+      pendingOps: [],
+    };
+  }
+  try {
+    const cache = JSON.parse(raw) as RemoteCache;
+    return {
+      version: cache.version ?? 0,
+      state: {
+        templates: cache.state?.templates ?? [],
+        entries: cache.state?.entries ?? [],
+        initialized: cache.state?.initialized ?? false,
+      },
+      pendingOps: cache.pendingOps ?? [],
+    };
+  } catch {
+    return {
+      version: 0,
+      state: { templates: [], entries: [], initialized: false },
+      pendingOps: [],
+    };
+  }
+}
+
+function writeRemoteCache(cache: RemoteCache) {
+  localStorage.setItem(remoteCacheKey(), JSON.stringify(cache));
+}
+
+function applyRemoteChanges(
+  cache: RemoteCache,
+  changes: RemoteChange[],
+  version: number,
+): RemoteCache {
+  const state: LibraryState = {
+    templates: [...cache.state.templates],
+    entries: [...cache.state.entries],
+    initialized: cache.state.initialized || changes.length > 0,
+  };
+  for (const change of changes) {
+    if (change.kind === "template") {
+      state.templates = applyRemoteObject(
+        state.templates,
+        change.objectId,
+        change.value as KnowledgeTemplate | undefined,
+        change.version,
+        change.deleted,
+      );
+      if (change.deleted) {
+        state.entries = state.entries.filter(
+          (entry) => entry.templateId !== change.objectId,
+        );
+      }
+    } else {
+      state.entries = applyRemoteObject(
+        state.entries,
+        change.objectId,
+        change.value as KnowledgeEntry | undefined,
+        change.version,
+        change.deleted,
+      );
+    }
+  }
+  return { version, state, pendingOps: cache.pendingOps };
+}
+
+function applyRemoteObject<T extends { id: string; syncVersion?: number }>(
+  items: T[],
+  id: string,
+  value: T | undefined,
+  version: number,
+  deleted: boolean,
+) {
+  if (deleted || !value) return items.filter((item) => item.id !== id);
+  const next = { ...value, syncVersion: version };
+  const exists = items.some((item) => item.id === id);
+  return exists
+    ? items.map((item) => (item.id === id ? next : item))
+    : [...items, next];
+}
+
+async function pushRemoteObject<T extends KnowledgeTemplate | KnowledgeEntry>(
+  kind: "template" | "entry",
+  value: T,
+): Promise<T> {
+  const op: RemotePushOp = {
+    kind,
+    op: "upsert",
+    id: value.id,
+    baseVersion: value.syncVersion ?? 0,
+    value,
+  };
+  try {
+    const result = await pushRemoteOp(op);
+    emitSyncState("synced", "已同步");
+    return (result.value ?? value) as T;
+  } catch (error) {
+    if (error instanceof RemoteHttpError) throw error;
+    queueRemoteOp(op);
+    emitSyncState("offline", "离线待同步");
+    return value;
+  }
+}
+
+async function pushRemoteDelete(
+  kind: "template" | "entry",
+  id: string,
+  baseVersion: number,
+) {
+  const op: RemotePushOp = {
+    kind,
+    op: "delete",
+    id,
+    baseVersion,
+  };
+  try {
+    await pushRemoteOp(op);
+    emitSyncState("synced", "已同步");
+  } catch (error) {
+    if (error instanceof RemoteHttpError) throw error;
+    queueRemoteOp(op);
+    emitSyncState("offline", "离线待同步");
+  }
+}
+
+async function pushRemoteOp(op: RemotePushOp): Promise<RemotePushResult> {
+  const response = await remoteFetch<{
+    currentVersion: number;
+    results: RemotePushResult[];
+  }>("/api/sync/push", {
+    method: "POST",
+    body: JSON.stringify({ ops: [op] }),
+  });
+  const result = response.results[0];
+  if (!result) throw new Error("服务器没有返回同步结果。");
+  if (result.status === "conflict") {
+    emitSyncState("conflict", "有冲突");
+    return resolveRemoteConflict(op, result);
+  }
+  applyPushResultToCache(result, response.currentVersion);
+  return result;
+}
+
+async function flushPendingRemoteOps() {
+  let cache = readRemoteCache();
+  const pending = [...cache.pendingOps];
+  if (!pending.length) return;
+  writeRemoteCache({ ...cache, pendingOps: [] });
+  const failed: RemotePushOp[] = [];
+  for (const op of pending) {
+    try {
+      await pushRemoteOp(op);
+    } catch (error) {
+      failed.push(op);
+      if (error instanceof RemoteHttpError) throw error;
+      break;
+    }
+  }
+  cache = readRemoteCache();
+  if (failed.length) {
+    writeRemoteCache({ ...cache, pendingOps: [...failed, ...cache.pendingOps] });
+    throw new Error("还有内容等待同步。");
+  }
+}
+
+function queueRemoteOp(op: RemotePushOp) {
+  const cache = readRemoteCache();
+  const deduped = cache.pendingOps.filter(
+    (item) => !(item.kind === op.kind && item.id === op.id),
+  );
+  const nextCache = applyRemoteChanges(
+    { ...cache, pendingOps: [...deduped, op] },
+    [
+      {
+        version: cache.version,
+        kind: op.kind,
+        objectId: op.id,
+        op: op.op,
+        value: op.value,
+        deleted: op.op === "delete",
+      },
+    ],
+    cache.version,
+  );
+  writeRemoteCache({ ...nextCache, pendingOps: [...deduped, op] });
+}
+
+async function resolveRemoteConflict(
+  op: RemotePushOp,
+  conflict: RemotePushResult,
+): Promise<RemotePushResult> {
+  const choice = window.prompt(
+    [
+      "服务器上已有新版本，不能直接覆盖。",
+      "输入 1 使用服务器版本。",
+      "输入 2 使用我的版本覆盖服务器。",
+      op.op === "upsert" ? "输入 3 另存为副本。" : "",
+    ]
+      .filter(Boolean)
+      .join("\n"),
+    "1",
+  );
+  if (choice === "2") {
+    return pushRemoteOp({ ...op, force: true, baseVersion: conflict.currentVersion ?? 0 });
+  }
+  if (choice === "3" && op.op === "upsert" && op.value) {
+    const duplicate = makeDuplicate(op.kind, op.value);
+    return pushRemoteOp({
+      kind: op.kind,
+      op: "upsert",
+      id: duplicate.id,
+      baseVersion: 0,
+      value: duplicate,
+    });
+  }
+  if (conflict.current) {
+    const current = {
+      ...conflict.current,
+      syncVersion: conflict.currentVersion ?? 0,
+    } as KnowledgeTemplate | KnowledgeEntry;
+    applyPushResultToCache(
+      {
+        ...conflict,
+        status: "ok",
+        version: conflict.currentVersion,
+        value: current,
+      },
+      conflict.currentVersion ?? readRemoteCache().version,
+    );
+    return { ...conflict, status: "ok", value: current };
+  }
+  throw new Error("已保留服务器版本。");
+}
+
+function applyPushResultToCache(result: RemotePushResult, currentVersion: number) {
+  const cache = readRemoteCache();
+  const change: RemoteChange = {
+    version: result.version ?? currentVersion,
+    kind: result.kind,
+    objectId: result.id,
+    op: result.op,
+    value: result.value,
+    deleted: result.op === "delete",
+  };
+  writeRemoteCache(applyRemoteChanges(cache, [change], currentVersion));
+}
+
+function makeDuplicate(
+  kind: "template" | "entry",
+  value: KnowledgeTemplate | KnowledgeEntry,
+) {
+  const suffix = Date.now().toString(36);
+  if (kind === "template") {
+    const template = value as KnowledgeTemplate;
+    return {
+      ...template,
+      id: `template-${suffix}`,
+      name: `${template.name} 副本`,
+      syncVersion: undefined,
+    };
+  }
+  const entry = value as KnowledgeEntry;
+  return {
+    ...entry,
+    id: `entry-${suffix}`,
+    title: `${entry.title} 副本`,
+    syncVersion: undefined,
+  };
+}
+
+async function chooseUploadFiles(multiple: boolean, title: string) {
+  if (isTauri()) {
+    const selected = await open({
+      directory: false,
+      filters: [
+        {
+          name: "图片",
+          extensions: ["png", "jpg", "jpeg", "webp", "gif", "svg"],
+        },
+      ],
+      multiple,
+      title,
+    });
+    const sourcePaths = Array.isArray(selected)
+      ? selected
+      : typeof selected === "string"
+        ? [selected]
+        : [];
+    if (!sourcePaths.length) return [];
+    return invoke<ExternalFile[]>("read_external_files", { sourcePaths });
+  }
+  return readBrowserUploadFiles(multiple);
+}
+
+async function uploadRemoteFile(file: ExternalFile) {
+  const uploaded = await remoteFetch<UploadResponse>("/api/files", {
+    method: "POST",
+    body: JSON.stringify(file),
+  });
+  return uploaded.assetPath;
+}
+
+async function loadRemoteAsset(assetPath: string) {
+  if (!runtimeAccess.serverUrl || !runtimeAccess.authToken) {
+    throw new Error("请先登录协作服务器。");
+  }
+  const response = await fetch(
+    `${runtimeAccess.serverUrl}/api/files/${encodeURI(assetPath.replace(/^files\//, ""))}`,
+    {
+      headers: {
+        Authorization: `Bearer ${runtimeAccess.authToken}`,
+      },
+    },
+  );
+  if (!response.ok) throw new Error(await responseError(response));
+  const blob = await response.blob();
+  return URL.createObjectURL(blob);
 }
 
 function readBrowserImages(multiple: boolean) {
@@ -141,6 +1074,34 @@ function readBrowserImages(multiple: boolean) {
   });
 }
 
+function readBrowserUploadFiles(multiple: boolean) {
+  return new Promise<ExternalFile[]>((resolve) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "image/png,image/jpeg,image/webp,image/gif,image/svg+xml";
+    input.multiple = multiple;
+    input.onchange = () => {
+      const files = Array.from(input.files ?? []);
+      if (!files.length) {
+        resolve([]);
+        return;
+      }
+      void Promise.all(
+        files.map(async (file) => {
+          const dataUrl = await readFileAsDataUrl(file);
+          const contentBase64 = dataUrl.split(",", 2)[1] ?? "";
+          return {
+            fileName: file.name,
+            mime: file.type || mimeFromName(file.name),
+            contentBase64,
+          };
+        }),
+      ).then(resolve, () => resolve([]));
+    };
+    input.click();
+  });
+}
+
 function readFileAsDataUrl(file: File) {
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
@@ -153,109 +1114,29 @@ function readFileAsDataUrl(file: File) {
   });
 }
 
-export async function saveSettings(settings: AppSettings) {
-  if (isTauri()) {
-    await invoke("save_settings", { settings });
-    return;
-  }
-  localStorage.setItem(settingsKey, JSON.stringify(settings));
+function mimeFromName(fileName: string) {
+  const ext = fileName.split(".").pop()?.toLowerCase();
+  if (ext === "png") return "image/png";
+  if (ext === "jpg" || ext === "jpeg") return "image/jpeg";
+  if (ext === "webp") return "image/webp";
+  if (ext === "gif") return "image/gif";
+  if (ext === "svg") return "image/svg+xml";
+  return "application/octet-stream";
 }
 
-export async function loadLibrary(libraryDir: string): Promise<LibraryState> {
-  if (isTauri()) {
-    return invoke<LibraryState>("load_library", { libraryDir });
+function bytesToBase64(bytes: Uint8Array) {
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let index = 0; index < bytes.length; index += chunkSize) {
+    const chunk = bytes.subarray(index, index + chunkSize);
+    binary += String.fromCharCode(...chunk);
   }
-  const raw = localStorage.getItem(browserLibraryKey(libraryDir));
-  return raw ? JSON.parse(raw) : { templates: [], entries: [], initialized: false };
+  return btoa(binary);
 }
 
-export async function saveTemplate(libraryDir: string, template: KnowledgeTemplate) {
-  if (isTauri()) {
-    await invoke("save_template", { libraryDir, template });
-    return;
-  }
-  const state = await loadLibrary(libraryDir);
-  const exists = state.templates.some((item) => item.id === template.id);
-  const next = exists
-    ? state.templates.map((item) => (item.id === template.id ? template : item))
-    : [...state.templates, template];
-  localStorage.setItem(
-    browserLibraryKey(libraryDir),
-    JSON.stringify({ ...state, templates: next, initialized: true }),
-  );
-}
-
-export async function deleteTemplate(libraryDir: string, templateId: string) {
-  if (isTauri()) {
-    await invoke("delete_template", { libraryDir, templateId });
-    return;
-  }
-  const state = await loadLibrary(libraryDir);
-  localStorage.setItem(
-    browserLibraryKey(libraryDir),
-    JSON.stringify({
-      ...state,
-      templates: state.templates.filter((item) => item.id !== templateId),
-      entries: state.entries.filter((item) => item.templateId !== templateId),
-      initialized: true,
-    }),
-  );
-}
-
-export async function saveEntry(libraryDir: string, entry: KnowledgeEntry) {
-  if (isTauri()) {
-    await invoke("save_entry", { libraryDir, entry });
-    return;
-  }
-  const state = await loadLibrary(libraryDir);
-  const next = [...state.entries.filter((item) => item.id !== entry.id), entry];
-  localStorage.setItem(
-    browserLibraryKey(libraryDir),
-    JSON.stringify({ ...state, entries: next, initialized: true }),
-  );
-}
-
-export async function deleteEntry(
-  libraryDir: string,
-  templateId: string,
-  entryId: string,
-) {
-  if (isTauri()) {
-    await invoke("delete_entry", { libraryDir, templateId, entryId });
-    return;
-  }
-  const state = await loadLibrary(libraryDir);
-  localStorage.setItem(
-    browserLibraryKey(libraryDir),
-    JSON.stringify({
-      ...state,
-      entries: state.entries.filter((item) => item.id !== entryId),
-    }),
-  );
-}
-
-export async function exportEntryMarkdown(
-  libraryDir: string,
-  templateId: string,
-  entryId: string,
-  fileName: string,
-  markdown: string,
-) {
-  if (isTauri()) {
-    return invoke<string>("export_entry_markdown", {
-      libraryDir,
-      templateId,
-      entryId,
-      fileName,
-      markdown,
-    });
-  }
-  const blob = new Blob([markdown], { type: "text/markdown;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = fileName;
-  anchor.click();
-  URL.revokeObjectURL(url);
-  return fileName;
+function bytesToArrayBuffer(bytes: Uint8Array) {
+  return bytes.buffer.slice(
+    bytes.byteOffset,
+    bytes.byteOffset + bytes.byteLength,
+  ) as ArrayBuffer;
 }

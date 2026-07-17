@@ -84,6 +84,7 @@ export function mergeTemplateLanguage(
       titleFieldId: draft.titleFieldId,
       iconFieldId: draft.iconFieldId,
       descriptionFieldId: draft.descriptionFieldId,
+      exportDisabledFieldIds: cloneStringList(draft.exportDisabledFieldIds),
       optionSets: cloneOptionSets(draft.optionSets),
       groupOptions: cloneGroupOptions(draft.groupOptions),
       translations,
@@ -99,6 +100,7 @@ export function mergeTemplateLanguage(
     titleFieldId: draft.titleFieldId,
     iconFieldId: draft.iconFieldId,
     descriptionFieldId: draft.descriptionFieldId,
+    exportDisabledFieldIds: cloneStringList(draft.exportDisabledFieldIds),
     optionSets: cloneOptionSets(draft.optionSets),
     groupOptions: cloneGroupOptions(draft.groupOptions),
     fields: mergeSharedFields(base.fields, draft.fields),
@@ -211,6 +213,10 @@ function cloneOptionSets(optionSets?: TemplateOptionSet[]) {
   return optionSets
     ? (JSON.parse(JSON.stringify(optionSets)) as TemplateOptionSet[])
     : undefined;
+}
+
+function cloneStringList(value?: string[]) {
+  return value?.length ? [...value] : undefined;
 }
 
 function cloneGroupOptions(groupOptions?: TemplateGroupOption[]) {
