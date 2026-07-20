@@ -19,7 +19,8 @@
     "scan:abya-updates": "node scripts/scan-abya-source-updates.mjs",
     "validate:abya-update": "node scripts/validate-source-update-run.mjs",
     "merge:abya-ai-draft": "node scripts/merge-source-update-ai-draft.mjs",
-    "test:abya-scanner": "node --test scripts/scan-abya-source-updates.test.mjs"
+    "test:abya-scanner": "node --test scripts/scan-abya-source-updates.test.mjs",
+    "test:navigation-links": "node --test src/navigationLinks.test.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.9.0",

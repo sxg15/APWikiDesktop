@@ -144,6 +144,59 @@ test("creates a read-only baseline and maps a later FunctionID change", () => {
   }
 });
 
+test("limits comparisons to configured template paths and resets the scope baseline", () => {
+  const root = mkdtempSync(join(tmpdir(), "apwiki-source-scope-"));
+  const source = join(root, "UnityProject");
+  const library = join(root, "Library");
+  const asset = join(source, "Assets", "SO", "APC", "Function", "Test.asset");
+  const unrelated = join(source, "Assets", "Scripts", "Unrelated.cs");
+  try {
+    writeText(asset, "MonoBehaviour:\n  m_Name: Test\n  FunctionID: scoped_function\n");
+    writeText(unrelated, "public class Unrelated {}\n");
+    writeJson(join(library, ".apwiki-library.json"), { initialized: true });
+    writeJson(join(library, "source-updates", "config.json"), {
+      schemaVersion: 1,
+      targets: [
+        { templateId: "apc-function", path: "Assets/SO/APC/Function" },
+      ],
+    });
+
+    const baselineResult = runScanner(source, library);
+    assert.equal(baselineResult.status, "baseline-created");
+    const baselineRun = readJson(baselineResult.runFile);
+    const baselineManifest = readJson(
+      join(dirname(baselineResult.runFile), "manifest.json"),
+    );
+    assert.equal(baselineRun.baselineReason, "initial");
+    assert.equal(baselineManifest.files.length, 1);
+    assert.equal(baselineManifest.files[0].path, "Assets/SO/APC/Function/Test.asset");
+    copyFileSync(
+      join(dirname(baselineResult.runFile), "manifest.json"),
+      join(library, "source-updates", "baseline.json"),
+    );
+
+    writeText(unrelated, "public class Unrelated { public int Value; }\n");
+    assert.equal(runScanner(source, library).status, "unchanged");
+
+    writeText(asset, `${readFileSync(asset, "utf8")}  Changed: 1\n`);
+    const changeResult = runScanner(source, library);
+    assert.equal(changeResult.status, "changes-found");
+    assert.equal(readJson(changeResult.runFile).proposals.length, 1);
+
+    writeJson(join(library, "source-updates", "config.json"), {
+      schemaVersion: 1,
+      targets: [{ templateId: "apc-function", path: "Assets/Scripts" }],
+    });
+    const scopeResult = runScanner(source, library);
+    assert.equal(scopeResult.status, "baseline-created");
+    const scopeRun = readJson(scopeResult.runFile);
+    assert.equal(scopeRun.baselineReason, "scope-changed");
+    assert.equal(scopeRun.proposals.length, 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 function runScanner(source, library) {
   const output = execFileSync(
     process.execPath,

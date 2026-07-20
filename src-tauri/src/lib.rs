@@ -27,6 +27,7 @@ struct AppSettings {
     display_language: Option<String>,
     fallback_language: Option<String>,
     advanced_filter_presets: Option<Value>,
+    advanced_filter_states: Option<Value>,
 }
 
 #[derive(Debug, Serialize)]
@@ -34,6 +35,7 @@ struct AppSettings {
 struct LibraryState {
     templates: Vec<Value>,
     entries: Vec<Value>,
+    navigation_links: Value,
     initialized: bool,
 }
 
@@ -123,12 +125,107 @@ fn load_library_state(
     report_progress(progress, "准备资料库", 1, 1, "资料库目录已准备", false, false);
     let templates = read_templates_with_progress(&root.join("templates"), progress)?;
     let entries = read_entries_with_progress(&root.join("entries"), progress)?;
+    let navigation_links = read_navigation_links(&root)?;
     report_progress(progress, "完成加载", 1, 1, "资料库加载完成", true, false);
     Ok(LibraryState {
         templates,
         entries,
+        navigation_links,
         initialized,
     })
+}
+
+fn navigation_links_path(root: &Path) -> PathBuf {
+    root.join("navigation").join("links.json")
+}
+
+fn empty_navigation_links() -> Value {
+    serde_json::json!({
+        "schemaVersion": 1,
+        "rules": []
+    })
+}
+
+fn read_navigation_links(root: &Path) -> Result<Value, String> {
+    let path = navigation_links_path(root);
+    if !path.exists() {
+        return Ok(empty_navigation_links());
+    }
+    let value = read_json::<Value>(&path)?;
+    validate_navigation_links(&value)?;
+    Ok(value)
+}
+
+fn validate_navigation_links(value: &Value) -> Result<(), String> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| "Navigation links must be a JSON object.".to_string())?;
+    if object.get("schemaVersion").and_then(Value::as_u64) != Some(1) {
+        return Err("Navigation links schemaVersion must be 1.".to_string());
+    }
+    let rules = object
+        .get("rules")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "Navigation links rules must be an array.".to_string())?;
+    let mut rule_ids = HashSet::new();
+    for rule in rules {
+        let rule = rule
+            .as_object()
+            .ok_or_else(|| "Each navigation link rule must be an object.".to_string())?;
+        let id = rule
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "Navigation link rule is missing id.".to_string())?;
+        validate_id(id)?;
+        if !rule_ids.insert(id.to_string()) {
+            return Err(format!("Duplicate navigation link rule id: {id}"));
+        }
+        for key in ["targetTemplateId", "targetEntryId"] {
+            let target_id = rule
+                .get(key)
+                .and_then(Value::as_str)
+                .ok_or_else(|| format!("Navigation link rule {id} is missing {key}."))?;
+            validate_id(target_id)?;
+        }
+        let aliases = rule
+            .get("aliases")
+            .and_then(Value::as_object)
+            .ok_or_else(|| format!("Navigation link rule {id} aliases must be an object."))?;
+        for values in aliases.values() {
+            let values = values.as_array().ok_or_else(|| {
+                format!("Navigation link rule {id} alias values must be arrays.")
+            })?;
+            if values.iter().any(|value| !value.is_string()) {
+                return Err(format!(
+                    "Navigation link rule {id} aliases must contain strings."
+                ));
+            }
+        }
+        let source_template_ids = rule
+            .get("sourceTemplateIds")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                format!("Navigation link rule {id} sourceTemplateIds must be an array.")
+            })?;
+        for source_template_id in source_template_ids {
+            let source_template_id = source_template_id.as_str().ok_or_else(|| {
+                format!("Navigation link rule {id} sourceTemplateIds must contain strings.")
+            })?;
+            validate_id(source_template_id)?;
+        }
+        if !rule.get("enabled").is_some_and(Value::is_boolean) {
+            return Err(format!("Navigation link rule {id} enabled must be boolean."));
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn save_navigation_links(library_dir: String, navigation_links: Value) -> Result<Value, String> {
+    validate_navigation_links(&navigation_links)?;
+    let root = ensure_library(&library_dir)?;
+    write_json(&navigation_links_path(&root), &navigation_links)?;
+    Ok(navigation_links)
 }
 
 #[tauri::command]
@@ -401,6 +498,48 @@ fn load_source_update_runs(library_dir: String) -> Result<Vec<Value>, String> {
 }
 
 #[tauri::command]
+fn load_source_update_config(library_dir: String) -> Result<Value, String> {
+    let root = ensure_library(&library_dir)?;
+    let path = root.join("source-updates").join("config.json");
+    if !path.exists() {
+        return Ok(serde_json::json!({ "schemaVersion": 1, "targets": [] }));
+    }
+    read_json(&path)
+}
+
+#[tauri::command]
+fn save_source_update_config(library_dir: String, config: Value) -> Result<Value, String> {
+    let root = ensure_library(&library_dir)?;
+    if config.get("schemaVersion").and_then(Value::as_u64) != Some(1) {
+        return Err("Unsupported source-update config schema.".to_string());
+    }
+    let targets = config
+        .get("targets")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "Source-update config must contain a target array.".to_string())?;
+    let mut template_ids = HashSet::new();
+    for target in targets {
+        let template_id = required_json_string(target, "templateId")?;
+        validate_id(&template_id)?;
+        if !template_ids.insert(template_id.clone()) {
+            return Err(format!("Duplicate source-update target: {template_id}"));
+        }
+        if target.get("path").and_then(Value::as_str).is_none() {
+            return Err(format!("Source-update target has no path: {template_id}"));
+        }
+    }
+    let path = root.join("source-updates").join("config.json");
+    write_json(&path, &config)?;
+    let completed_at = config
+        .get("updatedAt")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    supersede_source_update_runs(&root, &completed_at)?;
+    Ok(config)
+}
+
+#[tauri::command]
 fn save_source_update_run(library_dir: String, run: Value) -> Result<Value, String> {
     let root = ensure_library(&library_dir)?;
     let run_id = required_json_string(&run, "id")?;
@@ -544,6 +683,64 @@ fn resolve_source_update_proposal(
     Ok(run)
 }
 
+#[tauri::command]
+fn resolve_source_update_run_batch(
+    library_dir: String,
+    run_id: String,
+    action: String,
+    resolved_at: String,
+) -> Result<Value, String> {
+    validate_id(&run_id)?;
+    if action != "abandon" && action != "ignore-all" {
+        return Err(format!("Unsupported source-update batch action: {action}"));
+    }
+    let root = ensure_library(&library_dir)?;
+    let run_path = source_update_run_path(&root, &run_id)?;
+    let mut run: Value = read_json(&run_path)?;
+    if run.get("runType").and_then(Value::as_str) != Some("changes")
+        || run.get("status").and_then(Value::as_str) != Some("reviewing")
+    {
+        return Err("Only a reviewing change run can be resolved in batch.".to_string());
+    }
+
+    if action == "ignore-all" {
+        promote_source_update_manifest(&root, &run_id, &run)?;
+        let proposals = run
+            .get_mut("proposals")
+            .and_then(Value::as_array_mut)
+            .ok_or_else(|| "Source-update run has no proposal array.".to_string())?;
+        for proposal in proposals {
+            if proposal.get("status").and_then(Value::as_str) != Some("pending") {
+                continue;
+            }
+            let object = proposal
+                .as_object_mut()
+                .ok_or_else(|| "Source-update proposal must be an object.".to_string())?;
+            object.insert("status".to_string(), Value::String("ignored".to_string()));
+            object.insert(
+                "resolvedAt".to_string(),
+                Value::String(resolved_at.clone()),
+            );
+        }
+    }
+
+    let object = value_as_object_mut(&mut run)?;
+    object.insert(
+        "status".to_string(),
+        Value::String(
+            if action == "abandon" {
+                "abandoned"
+            } else {
+                "completed"
+            }
+            .to_string(),
+        ),
+    );
+    object.insert("completedAt".to_string(), Value::String(resolved_at));
+    write_json(&run_path, &run)?;
+    Ok(run)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -562,10 +759,14 @@ pub fn run() {
             delete_entry,
             export_entry_markdown,
             save_export_file,
+            save_navigation_links,
             load_source_update_runs,
+            load_source_update_config,
+            save_source_update_config,
             save_source_update_run,
             accept_source_update_baseline,
-            resolve_source_update_proposal
+            resolve_source_update_proposal,
+            resolve_source_update_run_batch
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -1361,6 +1562,32 @@ fn source_update_run_path(root: &Path, run_id: &str) -> Result<PathBuf, String> 
     Ok(path)
 }
 
+fn supersede_source_update_runs(root: &Path, completed_at: &str) -> Result<(), String> {
+    let runs_dir = root.join("source-updates").join("runs");
+    if !runs_dir.exists() {
+        return Ok(());
+    }
+    for folder in child_folders(&runs_dir)? {
+        let path = folder.join("run.json");
+        if !path.exists() {
+            continue;
+        }
+        let mut run: Value = read_json(&path)?;
+        let status = run.get("status").and_then(Value::as_str);
+        if status != Some("reviewing") && status != Some("baseline-pending") {
+            continue;
+        }
+        let object = value_as_object_mut(&mut run)?;
+        object.insert("status".to_string(), Value::String("superseded".to_string()));
+        object.insert(
+            "completedAt".to_string(),
+            Value::String(completed_at.to_string()),
+        );
+        write_json(&path, &run)?;
+    }
+    Ok(())
+}
+
 fn promote_source_update_manifest(root: &Path, run_id: &str, run: &Value) -> Result<(), String> {
     let manifest_file = run
         .get("manifestFile")
@@ -1783,5 +2010,177 @@ mod tests {
         assert_eq!(loaded.entries[0]["title"], "新标题");
         assert_eq!(loaded.entries[0]["values"]["FunctionDescription"], "新说明");
         fs::remove_dir_all(root).expect("source-update test library should be cleaned");
+    }
+
+    #[test]
+    fn saves_source_update_targets_and_supersedes_review_runs() {
+        let root = std::env::temp_dir().join(format!(
+            "apwiki-source-config-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let library_dir = root.to_string_lossy().to_string();
+        let run_dir = root
+            .join("source-updates")
+            .join("runs")
+            .join("run-review");
+        fs::create_dir_all(&run_dir).expect("review run folder should be created");
+        write_json(
+            &run_dir.join("run.json"),
+            &json!({
+                "schemaVersion": 1,
+                "id": "run-review",
+                "runType": "changes",
+                "status": "reviewing",
+                "createdAt": "2026-01-02T00:00:00.000Z",
+                "proposals": []
+            }),
+        )
+        .expect("review run should be saved");
+        let baseline_dir = root
+            .join("source-updates")
+            .join("runs")
+            .join("run-baseline");
+        fs::create_dir_all(&baseline_dir).expect("baseline run folder should be created");
+        write_json(
+            &baseline_dir.join("run.json"),
+            &json!({
+                "schemaVersion": 1,
+                "id": "run-baseline",
+                "runType": "baseline",
+                "status": "baseline-pending",
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "proposals": []
+            }),
+        )
+        .expect("baseline run should be saved");
+
+        let config = json!({
+            "schemaVersion": 1,
+            "updatedAt": "2026-01-03T00:00:00.000Z",
+            "targets": [{
+                "templateId": "tile",
+                "path": "Assets/SO/Tile/CustomTile"
+            }]
+        });
+        let saved = save_source_update_config(library_dir.clone(), config.clone())
+            .expect("source config should save");
+        assert_eq!(saved, config);
+        let loaded = load_source_update_config(library_dir.clone())
+            .expect("source config should load");
+        assert_eq!(loaded["targets"][0]["templateId"], "tile");
+        let runs = load_source_update_runs(library_dir).expect("review runs should load");
+        assert_eq!(runs[0]["status"], "superseded");
+        assert_eq!(runs[0]["completedAt"], "2026-01-03T00:00:00.000Z");
+        assert_eq!(runs[1]["status"], "superseded");
+
+        fs::remove_dir_all(root).expect("source config test library should be cleaned");
+    }
+
+    #[test]
+    fn batch_source_update_actions_control_baseline_promotion() {
+        let root = std::env::temp_dir().join(format!(
+            "apwiki-source-batch-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let library_dir = root.to_string_lossy().to_string();
+        let update_root = root.join("source-updates");
+        fs::create_dir_all(&update_root).expect("source-update folder should be created");
+        write_json(&update_root.join("baseline.json"), &json!({ "marker": "old" }))
+            .expect("old baseline should be saved");
+
+        for run_id in ["run-abandon", "run-ignore"] {
+            let run_dir = update_root.join("runs").join(run_id);
+            fs::create_dir_all(&run_dir).expect("batch run folder should be created");
+            write_json(
+                &run_dir.join("manifest.json"),
+                &json!({ "marker": run_id }),
+            )
+            .expect("batch manifest should be saved");
+            write_json(
+                &run_dir.join("run.json"),
+                &json!({
+                    "schemaVersion": 1,
+                    "id": run_id,
+                    "runType": "changes",
+                    "status": "reviewing",
+                    "manifestFile": "manifest.json",
+                    "createdAt": "2026-01-01T00:00:00.000Z",
+                    "proposals": [{
+                        "id": "proposal-1",
+                        "status": "pending"
+                    }]
+                }),
+            )
+            .expect("batch run should be saved");
+        }
+
+        let abandoned = resolve_source_update_run_batch(
+            library_dir.clone(),
+            "run-abandon".to_string(),
+            "abandon".to_string(),
+            "2026-01-02T00:00:00.000Z".to_string(),
+        )
+        .expect("review run should be abandoned");
+        assert_eq!(abandoned["status"], "abandoned");
+        assert_eq!(abandoned["proposals"][0]["status"], "pending");
+        let baseline: Value = read_json(&update_root.join("baseline.json"))
+            .expect("baseline should remain readable");
+        assert_eq!(baseline["marker"], "old");
+
+        let ignored = resolve_source_update_run_batch(
+            library_dir,
+            "run-ignore".to_string(),
+            "ignore-all".to_string(),
+            "2026-01-03T00:00:00.000Z".to_string(),
+        )
+        .expect("review run should be ignored");
+        assert_eq!(ignored["status"], "completed");
+        assert_eq!(ignored["proposals"][0]["status"], "ignored");
+        let baseline: Value = read_json(&update_root.join("baseline.json"))
+            .expect("promoted baseline should be readable");
+        assert_eq!(baseline["marker"], "run-ignore");
+
+        fs::remove_dir_all(root).expect("source batch test library should be cleaned");
+    }
+
+    #[test]
+    fn persists_navigation_links_and_advanced_filter_states() {
+        let root = std::env::temp_dir().join(format!(
+            "apwiki-navigation-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let library_dir = root.to_string_lossy().to_string();
+        let links = json!({
+            "schemaVersion": 1,
+            "rules": [{
+                "id": "link-actor",
+                "targetTemplateId": "nested-variable",
+                "targetEntryId": "actor-entity",
+                "aliases": { "zh": ["行动实体"] },
+                "sourceTemplateIds": [],
+                "enabled": true
+            }]
+        });
+        let saved = save_navigation_links(library_dir.clone(), links.clone())
+            .expect("navigation links should save");
+        assert_eq!(saved, links);
+        let loaded = load_library_state(library_dir, None)
+            .expect("library with navigation links should load");
+        assert_eq!(loaded.navigation_links, links);
+
+        let settings: AppSettings = serde_json::from_value(json!({
+            "advancedFilterStates": {
+                "tile": { "sortKey": "id", "sortDirection": "asc" }
+            }
+        }))
+        .expect("filter states should deserialize");
+        let serialized = serde_json::to_value(settings)
+            .expect("filter states should serialize");
+        assert_eq!(serialized["advancedFilterStates"]["tile"]["sortKey"], "id");
+
+        fs::remove_dir_all(root).expect("navigation test library should be cleaned");
     }
 }

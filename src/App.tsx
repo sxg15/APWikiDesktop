@@ -14,6 +14,10 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
   AlertCircle,
+  ArrowLeft,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   Box,
   BookOpen,
   Boxes,
@@ -29,6 +33,7 @@ import {
   Filter,
   FilePlus2,
   FileText,
+  FolderCog,
   FolderOpen,
   Gamepad2,
   Grid3x3,
@@ -38,6 +43,7 @@ import {
   Images,
   Layers,
   LayoutTemplate,
+  Link2,
   ListTree,
   Maximize2,
   Menu,
@@ -80,15 +86,19 @@ import {
   loadLibraryAsset,
   loadTemplateIcon,
   loadLibraryWithProgress,
+  loadSourceUpdateConfig,
   loadSourceUpdateRuns,
   loginRemote,
   registerRemote,
   saveExportFile,
   saveEntry,
+  saveNavigationLinks,
   saveSettings,
+  saveSourceUpdateConfig,
   saveSourceUpdateRun,
   saveTemplate,
   resolveSourceUpdateProposal,
+  resolveSourceUpdateRunBatch,
   updateRemoteUser,
 } from "./api";
 import { defaultTemplates } from "./defaultTemplates";
@@ -132,6 +142,13 @@ import {
 } from "./richImage";
 import { parseRichImageMarkdown } from "./richImageMarkdown";
 import {
+  createNavigationRemarkPlugin,
+  emptyNavigationLinks,
+  navigationLinkIssues,
+  normalizeNavigationLinks,
+  parseNavigationEntryHref,
+} from "./navigationLinks";
+import {
   buildDocxDocument,
   buildExcelWorkbook,
   exportMimes,
@@ -165,6 +182,7 @@ import type {
   AdvancedFieldFilterOperator,
   AdvancedFilterPreset,
   AdvancedFilterPresetMap,
+  AdvancedFilterStateMap,
   AdvancedMediaFilter,
   AdvancedParameterFilter,
   AdvancedSortDirection,
@@ -176,10 +194,13 @@ import type {
   KnowledgeEntry,
   KnowledgeTemplate,
   KnowledgeTemplateTranslation,
+  NavigationLinkRule,
+  NavigationLinksFile,
   ParameterRow,
   ProgressTask,
   RichImageValue,
   SourceUpdateProposal,
+  SourceUpdateConfig,
   SourceUpdateRun,
   SourceUpdateKind,
   TemplateGroupOption,
@@ -229,12 +250,17 @@ const mediaFilterLabels: Record<AdvancedMediaFilter, string> = {
   hasMultiFrame: "有多帧",
 };
 
-const sortKeyLabels: Record<AdvancedSortKey, string> = {
+type BuiltInSortKey = Exclude<AdvancedSortKey, `field:${string}`>;
+
+const sortKeyLabels: Record<BuiltInSortKey, string> = {
+  id: "ID",
   updatedAt: "更新时间",
   createdAt: "创建时间",
   title: "名称",
   completeness: "完整度",
 };
+
+const builtInSortKeys = Object.keys(sortKeyLabels) as BuiltInSortKey[];
 
 const sortDirectionLabels: Record<AdvancedSortDirection, string> = {
   asc: "升序",
@@ -655,10 +681,10 @@ function normalizeParameterFilter(value: unknown): AdvancedParameterFilter {
 function normalizeAdvancedFilterState(value?: unknown): AdvancedEntryFilterState {
   if (!isRecord(value)) return defaultAdvancedFilterState();
   const sortKey =
-    value.sortKey === "createdAt" ||
-    value.sortKey === "title" ||
-    value.sortKey === "completeness"
-      ? value.sortKey
+    typeof value.sortKey === "string" &&
+    (builtInSortKeys.includes(value.sortKey as BuiltInSortKey) ||
+      /^field:.+/.test(value.sortKey))
+      ? (value.sortKey as AdvancedSortKey)
       : defaultSortKey;
   const sortDirection = value.sortDirection === "asc" ? "asc" : defaultSortDirection;
   const fieldFilters = isRecord(value.fieldFilters)
@@ -710,6 +736,16 @@ function normalizeAdvancedFilterState(value?: unknown): AdvancedEntryFilterState
 
 function cloneAdvancedFilters(filters: AdvancedEntryFilterState) {
   return normalizeAdvancedFilterState(JSON.parse(JSON.stringify(filters)));
+}
+
+function normalizeAdvancedFilterStates(value: unknown): AdvancedFilterStateMap {
+  if (!isRecord(value)) return {};
+  return Object.fromEntries(
+    Object.entries(value).map(([templateId, filters]) => [
+      templateId,
+      normalizeAdvancedFilterState(filters),
+    ]),
+  );
 }
 
 function normalizeAdvancedFilterPresets(value: unknown): AdvancedFilterPresetMap {
@@ -1154,12 +1190,6 @@ function advancedFilterActiveCount(filters: AdvancedEntryFilterState) {
   if (advancedParameterFilterIsActive(filters.parameter)) count += 1;
   if (filters.media !== "any") count += 1;
   count += Object.values(filters.dates).filter(Boolean).length;
-  if (
-    filters.sortKey !== defaultSortKey ||
-    filters.sortDirection !== defaultSortDirection
-  ) {
-    count += 1;
-  }
   return count;
 }
 
@@ -1222,21 +1252,81 @@ function sortEntriesByAdvancedFilter(
   const direction = filters.sortDirection === "asc" ? 1 : -1;
   return entries.slice().sort((left, right) => {
     let result = 0;
-    if (filters.sortKey === "title") {
+    const fieldId = sortFieldId(filters.sortKey);
+    if (fieldId) {
+      const leftValue = left.values[fieldId];
+      const rightValue = right.values[fieldId];
+      const leftEmpty = sortValueIsEmpty(leftValue);
+      const rightEmpty = sortValueIsEmpty(rightValue);
+      if (leftEmpty !== rightEmpty) return leftEmpty ? 1 : -1;
+      result = compareEntryFieldValues(leftValue, rightValue);
+    } else if (filters.sortKey === "id") {
+      result = left.id.localeCompare(right.id, undefined, {
+        numeric: true,
+        sensitivity: "base",
+      });
+    } else if (filters.sortKey === "title") {
       result = entryTitle(template, left).localeCompare(entryTitle(template, right));
     } else if (filters.sortKey === "completeness") {
       result =
         entryCompletenessScore(template, left) -
         entryCompletenessScore(template, right);
     } else {
+      const dateKey = filters.sortKey === "createdAt" ? "createdAt" : "updatedAt";
       result =
-        new Date(left[filters.sortKey]).getTime() -
-        new Date(right[filters.sortKey]).getTime();
+        new Date(left[dateKey]).getTime() -
+        new Date(right[dateKey]).getTime();
     }
     if (result === 0) {
       result = entryTitle(template, left).localeCompare(entryTitle(template, right));
     }
+    if (result === 0) {
+      result = left.id.localeCompare(right.id, undefined, {
+        numeric: true,
+        sensitivity: "base",
+      });
+    }
     return result * direction;
+  });
+}
+
+function sortFieldId(sortKey: AdvancedSortKey) {
+  return sortKey.startsWith("field:") ? sortKey.slice("field:".length) : "";
+}
+
+function sortKeyLabel(sortKey: AdvancedSortKey, template?: KnowledgeTemplate) {
+  const fieldId = sortFieldId(sortKey);
+  if (!fieldId) return sortKeyLabels[sortKey as BuiltInSortKey];
+  return template?.fields.find((field) => field.id === fieldId)?.label ?? fieldId;
+}
+
+function sortValueIsEmpty(value: unknown): boolean {
+  if (value === undefined || value === null || value === "") return true;
+  if (Array.isArray(value)) return value.length === 0;
+  return false;
+}
+
+function sortableFieldText(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  if (Array.isArray(value)) return value.map(sortableFieldText).join(" ");
+  if (isRecord(value)) {
+    return Object.keys(value)
+      .sort()
+      .map((key) => `${key}:${sortableFieldText(value[key])}`)
+      .join(" ");
+  }
+  return "";
+}
+
+function compareEntryFieldValues(left: unknown, right: unknown) {
+  if (typeof left === "number" && typeof right === "number") return left - right;
+  if (typeof left === "boolean" && typeof right === "boolean") {
+    return Number(left) - Number(right);
+  }
+  return sortableFieldText(left).localeCompare(sortableFieldText(right), undefined, {
+    numeric: true,
+    sensitivity: "base",
   });
 }
 
@@ -1488,9 +1578,15 @@ export default function App() {
   const [query, setQuery] = useState("");
   const [selectedGroup, setSelectedGroup] = useState("");
   const [advancedFilterOpen, setAdvancedFilterOpen] = useState(false);
+  const [sortMenuOpen, setSortMenuOpen] = useState(false);
   const [advancedFilters, setAdvancedFilters] = useState<AdvancedEntryFilterState>(
     () => defaultAdvancedFilterState(),
   );
+  const [advancedFilterStates, setAdvancedFilterStates] =
+    useState<AdvancedFilterStateMap>({});
+  const advancedFilterStatesRef = useRef<AdvancedFilterStateMap>({});
+  const [advancedFilterStatesLoaded, setAdvancedFilterStatesLoaded] = useState(false);
+  const [activeFilterTemplateId, setActiveFilterTemplateId] = useState("");
   const [advancedFilterPresets, setAdvancedFilterPresets] =
     useState<AdvancedFilterPresetMap>({});
   const [advancedPresetName, setAdvancedPresetName] = useState("");
@@ -1510,7 +1606,17 @@ export default function App() {
   const [progressTasks, setProgressTasks] = useState<ProgressTaskMap>({});
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("library");
+  const [navigationLinksOpen, setNavigationLinksOpen] = useState(false);
+  const [navigationLinks, setNavigationLinks] =
+    useState<NavigationLinksFile>(() => emptyNavigationLinks());
+  const [navigationHistory, setNavigationHistory] = useState<
+    Array<{ templateId: string; entryId: string }>
+  >([]);
   const [sourceUpdatesOpen, setSourceUpdatesOpen] = useState(false);
+  const [sourceUpdateConfig, setSourceUpdateConfig] = useState<SourceUpdateConfig>({
+    schemaVersion: 1,
+    targets: [],
+  });
   const [sourceUpdateRuns, setSourceUpdateRuns] = useState<SourceUpdateRun[]>([]);
   const [sourceUpdatesLoading, setSourceUpdatesLoading] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -1534,6 +1640,12 @@ export default function App() {
         setAdvancedFilterPresets(
           normalizeAdvancedFilterPresets(settings.advancedFilterPresets),
         );
+        const savedFilterStates = normalizeAdvancedFilterStates(
+          settings.advancedFilterStates,
+        );
+        advancedFilterStatesRef.current = savedFilterStates;
+        setAdvancedFilterStates(savedFilterStates);
+        setAdvancedFilterStatesLoaded(true);
         setLibraryMode(nextMode);
         setLocalLibraryDir(savedLocalDir);
         setServerUrl(savedServerUrl);
@@ -1561,6 +1673,7 @@ export default function App() {
 
   useEffect(() => {
     if (libraryMode !== "local" || !libraryDir) {
+      setSourceUpdateConfig({ schemaVersion: 1, targets: [] });
       setSourceUpdateRuns([]);
       return;
     }
@@ -1597,6 +1710,24 @@ export default function App() {
   }, [templateMenuOpenId]);
 
   useEffect(() => {
+    if (!sortMenuOpen) return;
+    const closeOnPointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (target instanceof Element && target.closest(".sort-menu-shell")) return;
+      setSortMenuOpen(false);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setSortMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", closeOnPointerDown);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOnPointerDown);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [sortMenuOpen]);
+
+  useEffect(() => {
     const onSyncState = (event: Event) => {
       const detail = (event as CustomEvent<{ state: string; text: string }>).detail;
       if (!detail?.text) return;
@@ -1614,13 +1745,68 @@ export default function App() {
     [selectedTemplateId, templates],
   );
 
+  useEffect(() => {
+    const templateId = selectedBaseTemplate?.id ?? "";
+    if (
+      !advancedFilterStatesLoaded ||
+      !templateId ||
+      activeFilterTemplateId === templateId
+    ) {
+      return;
+    }
+    restoreAdvancedFiltersForTemplate(templateId);
+  }, [
+    activeFilterTemplateId,
+    advancedFilterStatesLoaded,
+    selectedBaseTemplate?.id,
+  ]);
+
+  useEffect(() => {
+    const templateId = selectedBaseTemplate?.id ?? "";
+    if (
+      !advancedFilterStatesLoaded ||
+      !templateId ||
+      activeFilterTemplateId !== templateId
+    ) {
+      return;
+    }
+    const nextFilters = cloneAdvancedFilters(advancedFilters);
+    if (
+      JSON.stringify(advancedFilterStatesRef.current[templateId]) ===
+      JSON.stringify(nextFilters)
+    ) {
+      return;
+    }
+    const nextStates = {
+      ...advancedFilterStatesRef.current,
+      [templateId]: nextFilters,
+    };
+    advancedFilterStatesRef.current = nextStates;
+    setAdvancedFilterStates(nextStates);
+    const timer = window.setTimeout(() => {
+      void persistSettings({ advancedFilterStates: nextStates }).catch((error) =>
+        setStatus({ tone: "warn", text: `筛选状态保存失败：${String(error)}` }),
+      );
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [
+    activeFilterTemplateId,
+    advancedFilterStatesLoaded,
+    advancedFilters,
+    selectedBaseTemplate?.id,
+  ]);
+
   const pendingSourceUpdateCount = useMemo(
     () =>
       sourceUpdateRuns.reduce(
-        (count, run) =>
-          count +
-          (run.status === "baseline-pending" ? 1 : 0) +
-          run.proposals.filter((proposal) => proposal.status === "pending").length,
+        (count, run) => {
+          if (run.status === "superseded" || run.status === "abandoned") return count;
+          return (
+            count +
+            (run.status === "baseline-pending" ? 1 : 0) +
+            run.proposals.filter((proposal) => proposal.status === "pending").length
+          );
+        },
         0,
       ),
     [sourceUpdateRuns],
@@ -2063,6 +2249,8 @@ export default function App() {
           (a, b) =>
             new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
         );
+      setNavigationLinks(normalizeNavigationLinks(state.navigationLinks));
+      setNavigationHistory([]);
       setTemplates(nextTemplates);
       setEntries(nextEntries);
       setSavedEntries(entriesById(nextEntries));
@@ -2101,7 +2289,12 @@ export default function App() {
     }
     setSourceUpdatesLoading(true);
     try {
-      setSourceUpdateRuns(await loadSourceUpdateRuns(dir));
+      const [config, runs] = await Promise.all([
+        loadSourceUpdateConfig(dir),
+        loadSourceUpdateRuns(dir),
+      ]);
+      setSourceUpdateConfig(config);
+      setSourceUpdateRuns(runs);
     } catch (error) {
       setStatus({ tone: "warn", text: String(error) });
     } finally {
@@ -2128,6 +2321,13 @@ export default function App() {
     if (!libraryDir) return;
     replaceSourceUpdateRun(await saveSourceUpdateRun(libraryDir, run));
     setStatus({ tone: "ok", text: "AI 更新方案草稿已保存。" });
+  }
+
+  async function handleSaveSourceUpdateConfig(config: SourceUpdateConfig) {
+    if (!libraryDir) return;
+    setSourceUpdateConfig(await saveSourceUpdateConfig(libraryDir, config));
+    await refreshSourceUpdates(libraryDir);
+    setStatus({ tone: "ok", text: "源更新扫描范围已保存。" });
   }
 
   async function handleResolveSourceUpdate(
@@ -2177,6 +2377,23 @@ export default function App() {
     return run;
   }
 
+  async function handleResolveSourceUpdateRunBatch(
+    runId: string,
+    action: "abandon" | "ignore-all",
+  ) {
+    if (!libraryDir) return;
+    const run = await resolveSourceUpdateRunBatch(libraryDir, runId, action);
+    replaceSourceUpdateRun(run);
+    setStatus({
+      tone: "ok",
+      text:
+        action === "abandon"
+          ? "本批源更新已放弃，下次扫描会重新比对。"
+          : "本批源更新已全部忽略，后续扫描不会重复出现。",
+    });
+    return run;
+  }
+
   function openSettings(tab: SettingsTab = "library") {
     setSettingsTab(tab);
     setSettingsOpen(true);
@@ -2191,6 +2408,7 @@ export default function App() {
     displayLanguage: LanguageCode;
     fallbackLanguage: LanguageCode;
     advancedFilterPresets: AdvancedFilterPresetMap;
+    advancedFilterStates: AdvancedFilterStateMap;
   }>) {
     const nextSettings = {
       libraryMode,
@@ -2201,6 +2419,7 @@ export default function App() {
       displayLanguage: currentLanguage,
       fallbackLanguage,
       advancedFilterPresets,
+      advancedFilterStates,
       ...patch,
     };
     configureLibraryAccess(nextSettings);
@@ -2325,8 +2544,24 @@ export default function App() {
 
   function clearAdvancedFilters() {
     setSelectedGroup("");
-    setAdvancedFilters(defaultAdvancedFilterState());
+    setAdvancedFilters((current) => ({
+      ...defaultAdvancedFilterState(),
+      sortKey: current.sortKey,
+      sortDirection: current.sortDirection,
+    }));
     setAdvancedPresetName("");
+  }
+
+  function restoreAdvancedFiltersForTemplate(templateId: string) {
+    setActiveFilterTemplateId(templateId);
+    setAdvancedFilters(
+      cloneAdvancedFilters(
+        advancedFilterStatesRef.current[templateId] ?? defaultAdvancedFilterState(),
+      ),
+    );
+    setAdvancedPresetName("");
+    setAdvancedFilterOpen(false);
+    setSortMenuOpen(false);
   }
 
   async function persistAdvancedFilterPresets(next: AdvancedFilterPresetMap) {
@@ -2342,7 +2577,11 @@ export default function App() {
     const nextPreset: AdvancedFilterPreset = {
       id: existing?.id ?? makeId("filter"),
       name,
-      filters: cloneAdvancedFilters(advancedFilters),
+      filters: {
+        ...cloneAdvancedFilters(advancedFilters),
+        sortKey: defaultSortKey,
+        sortDirection: defaultSortDirection,
+      },
       updatedAt: nowIso(),
     };
     const nextList = existing
@@ -2359,7 +2598,11 @@ export default function App() {
   function loadAdvancedFilterPreset(presetId: string) {
     const preset = selectedTemplatePresetList.find((item) => item.id === presetId);
     if (!preset) return;
-    setAdvancedFilters(cloneAdvancedFilters(preset.filters));
+    setAdvancedFilters((current) => ({
+      ...cloneAdvancedFilters(preset.filters),
+      sortKey: current.sortKey,
+      sortDirection: current.sortDirection,
+    }));
     setAdvancedPresetName(preset.name);
     setAdvancedFilterOpen(true);
     setStatus({ tone: "ok", text: "筛选方案已加载。" });
@@ -2397,15 +2640,65 @@ export default function App() {
   }
 
   function selectTemplate(templateId: string) {
+    setNavigationHistory([]);
     setSelectedTemplateId(templateId);
     setSelectedEntryId(
       entries.find((entry) => entry.templateId === templateId)?.id ?? "",
     );
     setEntryView("preview");
     setSelectedGroup("");
-    setAdvancedFilters(defaultAdvancedFilterState());
-    setAdvancedPresetName("");
-    setAdvancedFilterOpen(false);
+    restoreAdvancedFiltersForTemplate(templateId);
+  }
+
+  async function handleSaveNavigationLinks(next: NavigationLinksFile) {
+    if (!libraryDir || libraryMode !== "local") return;
+    const saved = await saveNavigationLinks(libraryDir, normalizeNavigationLinks(next));
+    setNavigationLinks(normalizeNavigationLinks(saved));
+    setStatus({ tone: "ok", text: "导航链接表已保存。" });
+  }
+
+  function applyNavigationTarget(
+    target: { templateId: string; entryId: string },
+    pushHistory: boolean,
+  ) {
+    const targetEntry = entries.find(
+      (entry) =>
+        entry.templateId === target.templateId && entry.id === target.entryId,
+    );
+    if (!targetEntry) {
+      setStatus({ tone: "warn", text: "导航目标不存在或已被删除。" });
+      return;
+    }
+    if (
+      pushHistory &&
+      selectedBaseTemplate &&
+      selectedBaseEntry &&
+      (selectedBaseTemplate.id !== target.templateId ||
+        selectedBaseEntry.id !== target.entryId)
+    ) {
+      setNavigationHistory((current) => [
+        ...current,
+        { templateId: selectedBaseTemplate.id, entryId: selectedBaseEntry.id },
+      ]);
+    }
+    setSelectedTemplateId(target.templateId);
+    setSelectedEntryId(target.entryId);
+    setEntryView("preview");
+    setSelectedGroup("");
+    restoreAdvancedFiltersForTemplate(target.templateId);
+  }
+
+  function handleNavigateToEntry(target: { templateId: string; entryId: string }) {
+    void guardActiveUnsaved(() => applyNavigationTarget(target, true));
+  }
+
+  function handleNavigateBack() {
+    const target = navigationHistory[navigationHistory.length - 1];
+    if (!target) return;
+    void guardActiveUnsaved(() => {
+      setNavigationHistory((current) => current.slice(0, -1));
+      applyNavigationTarget(target, false);
+    });
   }
 
   function openTemplateEditor(template: KnowledgeTemplate) {
@@ -3074,6 +3367,15 @@ export default function App() {
 
         <div className="topbar-right">
           <button
+            className="topbar-navigation-links"
+            disabled={libraryMode !== "local" || !libraryDir}
+            onClick={() => setNavigationLinksOpen(true)}
+            title="导航链接管理"
+          >
+            <Link2 size={18} />
+            链接
+          </button>
+          <button
             className={`topbar-source-updates ${pendingSourceUpdateCount ? "has-pending" : ""}`}
             disabled={libraryMode !== "local" || !libraryDir}
             onClick={() => {
@@ -3242,18 +3544,54 @@ export default function App() {
               placeholder="搜索名称、字段、标签..."
             />
           </label>
-          <button
-            className={`advanced-filter-toggle ${
-              advancedFilterOpen ? "active" : ""
-            }`}
-            disabled={!hasLibrary || !selectedTemplate}
-            onClick={() => setAdvancedFilterOpen((current) => !current)}
-            title="高级筛选"
-          >
-            <Filter size={16} />
-            <span>筛选</span>
-            {advancedFilterCount > 0 && <em>{advancedFilterCount}</em>}
-          </button>
+          <div className="list-tool-actions">
+            <button
+              className={`advanced-filter-toggle ${
+                advancedFilterOpen ? "active" : ""
+              }`}
+              disabled={!hasLibrary || !selectedTemplate}
+              onClick={() => {
+                setSortMenuOpen(false);
+                setAdvancedFilterOpen((current) => !current);
+              }}
+              title="高级筛选"
+            >
+              <Filter size={16} />
+              <span>筛选</span>
+              {advancedFilterCount > 0 && <em>{advancedFilterCount}</em>}
+            </button>
+            <div className="sort-menu-shell">
+              <button
+                aria-expanded={sortMenuOpen}
+                aria-haspopup="dialog"
+                className={`sort-toggle ${sortMenuOpen ? "active" : ""}`}
+                disabled={!hasLibrary || !selectedTemplate}
+                onClick={() => {
+                  setAdvancedFilterOpen(false);
+                  setSortMenuOpen((current) => !current);
+                }}
+                title={
+                  selectedTemplate
+                    ? `当前按${sortKeyLabel(advancedFilters.sortKey, selectedTemplate)}${
+                        sortDirectionLabels[advancedFilters.sortDirection]
+                      }排列`
+                    : "条目排序"
+                }
+              >
+                <ArrowUpDown size={16} />
+                <span>排序</span>
+                <ChevronDown size={14} />
+              </button>
+              {selectedTemplate && (
+                <EntrySortMenu
+                  filters={advancedFilters}
+                  open={sortMenuOpen}
+                  template={selectedTemplate}
+                  onFiltersChange={setAdvancedFilters}
+                />
+              )}
+            </div>
+          </div>
         </div>
 
         {selectedTemplate && (
@@ -3311,6 +3649,7 @@ export default function App() {
               }`}
               key={entry.id}
               onClick={() => void guardActiveUnsaved(() => {
+                setNavigationHistory([]);
                 setSelectedEntryId(entry.id);
                 setEntryView("preview");
               })}
@@ -3389,12 +3728,17 @@ export default function App() {
         </div>
 
         <EntryEditor
+          canNavigateBack={navigationHistory.length > 0}
           emptyLanguages={selectedEntryLanguageEmpty}
           entry={selectedEntry}
+          entries={entries}
           fallbackLanguage={fallbackLanguage}
           language={currentLanguage}
           libraryDir={libraryDir}
           markdown={previewMarkdown}
+          navigationLinks={navigationLinks}
+          onNavigateBack={handleNavigateBack}
+          onNavigateToEntry={handleNavigateToEntry}
           onDelete={handleDeleteEntry}
           onEdit={() => setEntryView("edit")}
           onExport={handleOpenExportDialog}
@@ -3478,7 +3822,19 @@ export default function App() {
         onToggleSidebar={() => setSidebarCollapsed((current) => !current)}
         onUpdateRemoteUser={(userId, patch) => patchRemoteUser(userId, patch)}
       />
+      <NavigationLinksDialog
+        entries={entries}
+        fallbackLanguage={fallbackLanguage}
+        language={currentLanguage}
+        navigationLinks={navigationLinks}
+        open={navigationLinksOpen}
+        templates={templates}
+        onClose={() => setNavigationLinksOpen(false)}
+        onSave={(next) => handleSaveNavigationLinks(next)}
+        onStatus={setStatus}
+      />
       <SourceUpdateDialog
+        config={sourceUpdateConfig}
         fallbackLanguage={fallbackLanguage}
         language={currentLanguage}
         libraryDir={libraryDir}
@@ -3492,7 +3848,11 @@ export default function App() {
         onResolve={(runId, proposalId, action, entry) =>
           handleResolveSourceUpdate(runId, proposalId, action, entry)
         }
+        onResolveAll={(runId, action) =>
+          handleResolveSourceUpdateRunBatch(runId, action)
+        }
         onSaveRun={(run) => handleSaveSourceUpdateRun(run)}
+        onSaveConfig={(config) => handleSaveSourceUpdateConfig(config)}
         onStatus={setStatus}
       />
       <ExportMarkdownDialog
@@ -3616,6 +3976,83 @@ function fieldFilterLabel(
     return `${field.label}${operator}${filter.numberValue ?? ""}`;
   }
   return `${field.label}${operator}${filter.value ? `：${filter.value}` : ""}`;
+}
+
+function EntrySortMenu({
+  filters,
+  open,
+  template,
+  onFiltersChange,
+}: {
+  filters: AdvancedEntryFilterState;
+  open: boolean;
+  template: KnowledgeTemplate;
+  onFiltersChange: AdvancedFiltersSetter;
+}) {
+  if (!open) return null;
+  const selectedFieldId = sortFieldId(filters.sortKey);
+  const selectedFieldExists = template.fields.some(
+    (field) => field.id === selectedFieldId,
+  );
+  return (
+    <div aria-label="条目排序" className="sort-menu" role="dialog">
+      <div className="sort-menu-heading">
+        <span>排序字段</span>
+        <strong>{sortKeyLabel(filters.sortKey, template)}</strong>
+      </div>
+      <label>
+        <span>字段</span>
+        <select
+          aria-label="条目排序字段"
+          value={filters.sortKey}
+          onChange={(event) =>
+            onFiltersChange((current) => ({
+              ...current,
+              sortKey: event.target.value as AdvancedSortKey,
+            }))
+          }
+        >
+          <optgroup label="系统字段">
+            {builtInSortKeys.map((value) => (
+              <option key={value} value={value}>
+                {sortKeyLabels[value]}
+              </option>
+            ))}
+          </optgroup>
+          <optgroup label="条目字段">
+            {selectedFieldId && !selectedFieldExists && (
+              <option value={filters.sortKey}>{selectedFieldId}（字段已删除）</option>
+            )}
+            {template.fields.map((field) => (
+              <option key={field.id} value={`field:${field.id}`}>
+                {field.label} ({field.id})
+              </option>
+            ))}
+          </optgroup>
+        </select>
+      </label>
+      <div className="sort-direction-control" aria-label="排序方向">
+        <button
+          className={filters.sortDirection === "asc" ? "active" : ""}
+          onClick={() =>
+            onFiltersChange((current) => ({ ...current, sortDirection: "asc" }))
+          }
+        >
+          <ArrowUp size={15} />
+          升序
+        </button>
+        <button
+          className={filters.sortDirection === "desc" ? "active" : ""}
+          onClick={() =>
+            onFiltersChange((current) => ({ ...current, sortDirection: "desc" }))
+          }
+        >
+          <ArrowDown size={15} />
+          降序
+        </button>
+      </div>
+    </div>
+  );
 }
 
 function AdvancedFilterChips({
@@ -3771,28 +4208,6 @@ function AdvancedFilterChips({
       </button>,
     );
   }
-  if (
-    filters.sortKey !== defaultSortKey ||
-    filters.sortDirection !== defaultSortDirection
-  ) {
-    chips.push(
-      <button
-        className="filter-chip"
-        key="sort"
-        onClick={() =>
-          onFiltersChange((current) => ({
-            ...current,
-            sortKey: defaultSortKey,
-            sortDirection: defaultSortDirection,
-          }))
-        }
-      >
-        排序：{sortKeyLabels[filters.sortKey]} {sortDirectionLabels[filters.sortDirection]}
-        <X size={12} />
-      </button>,
-    );
-  }
-
   if (!chips.length) return null;
   return (
     <div className="filter-chip-bar">
@@ -4348,42 +4763,6 @@ function AdvancedFilterPanel({
         </div>
       </div>
 
-      <div className="advanced-filter-section">
-        <div className="advanced-filter-heading">
-          <strong>排序</strong>
-        </div>
-        <div className="advanced-filter-grid">
-          <label>
-            <span>字段</span>
-            <select
-              value={filters.sortKey}
-              onChange={(event) =>
-                updateFilter({ sortKey: event.target.value as AdvancedSortKey })
-              }
-            >
-              {Object.entries(sortKeyLabels).map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            <span>方向</span>
-            <select
-              value={filters.sortDirection}
-              onChange={(event) =>
-                updateFilter({
-                  sortDirection: event.target.value as AdvancedSortDirection,
-                })
-              }
-            >
-              <option value="desc">降序</option>
-              <option value="asc">升序</option>
-            </select>
-          </label>
-        </div>
-      </div>
     </section>
   );
 }
@@ -4962,7 +5341,359 @@ function TemplateEditorDialog({
   );
 }
 
+function NavigationLinksDialog({
+  entries,
+  fallbackLanguage,
+  language,
+  navigationLinks,
+  open,
+  templates,
+  onClose,
+  onSave,
+  onStatus,
+}: {
+  entries: KnowledgeEntry[];
+  fallbackLanguage: LanguageCode;
+  language: LanguageCode;
+  navigationLinks: NavigationLinksFile;
+  open: boolean;
+  templates: KnowledgeTemplate[];
+  onClose: () => void;
+  onSave: (navigationLinks: NavigationLinksFile) => Promise<unknown>;
+  onStatus: (status: Status) => void;
+}) {
+  const [draft, setDraft] = useState<NavigationLinksFile>(() => emptyNavigationLinks());
+  const [selectedRuleId, setSelectedRuleId] = useState("");
+  const [targetQuery, setTargetQuery] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    const next = normalizeNavigationLinks(
+      JSON.parse(JSON.stringify(navigationLinks)),
+    );
+    setDraft(next);
+    setSelectedRuleId((current) =>
+      next.rules.some((rule) => rule.id === current)
+        ? current
+        : next.rules[0]?.id ?? "",
+    );
+  }, [navigationLinks, open]);
+
+  useEffect(() => setTargetQuery(""), [selectedRuleId]);
+
+  const issues = useMemo(
+    () => navigationLinkIssues(draft, entries),
+    [draft, entries],
+  );
+  const issuesByRule = useMemo(() => {
+    const result = new Map<string, typeof issues>();
+    for (const issue of issues) {
+      const current = result.get(issue.ruleId) ?? [];
+      current.push(issue);
+      result.set(issue.ruleId, current);
+    }
+    return result;
+  }, [issues]);
+  const selectedRule = draft.rules.find((rule) => rule.id === selectedRuleId);
+  const targetTemplate = templates.find(
+    (template) => template.id === selectedRule?.targetTemplateId,
+  );
+  const targetEntries = entries.filter(
+    (entry) => entry.templateId === selectedRule?.targetTemplateId,
+  );
+  const visibleTargetEntries = targetEntries.filter((entry) => {
+    if (entry.id === selectedRule?.targetEntryId) return true;
+    const query = targetQuery.trim().toLocaleLowerCase();
+    if (!query) return true;
+    if (entry.id.toLocaleLowerCase().includes(query)) return true;
+    if (!targetTemplate) return false;
+    const localizedTemplate = localizeTemplate(
+      targetTemplate,
+      language,
+      fallbackLanguage,
+    );
+    const localizedEntry = localizeEntry(
+      entry,
+      language,
+      fallbackLanguage,
+      targetTemplate,
+    );
+    return entryTitle(localizedTemplate, localizedEntry)
+      .toLocaleLowerCase()
+      .includes(query);
+  });
+
+  if (!open) return null;
+
+  function updateRule(patch: Partial<NavigationLinkRule>) {
+    if (!selectedRule) return;
+    setDraft((current) => ({
+      ...current,
+      rules: current.rules.map((rule) =>
+        rule.id === selectedRule.id ? { ...rule, ...patch } : rule,
+      ),
+    }));
+  }
+
+  function addRule() {
+    const targetTemplate = templates.find((template) =>
+      entries.some((entry) => entry.templateId === template.id),
+    );
+    const targetEntry = entries.find(
+      (entry) => entry.templateId === targetTemplate?.id,
+    );
+    if (!targetTemplate || !targetEntry) return;
+    const localizedTemplate = localizeTemplate(
+      targetTemplate,
+      language,
+      fallbackLanguage,
+    );
+    const localizedEntry = localizeEntry(
+      targetEntry,
+      language,
+      fallbackLanguage,
+      targetTemplate,
+    );
+    const rule: NavigationLinkRule = {
+      id: makeId("link"),
+      targetTemplateId: targetTemplate.id,
+      targetEntryId: targetEntry.id,
+      aliases: { [language]: [entryTitle(localizedTemplate, localizedEntry)] },
+      sourceTemplateIds: [],
+      enabled: true,
+    };
+    setDraft((current) => ({ ...current, rules: [...current.rules, rule] }));
+    setSelectedRuleId(rule.id);
+  }
+
+  function deleteSelectedRule() {
+    if (!selectedRule) return;
+    const remaining = draft.rules.filter((rule) => rule.id !== selectedRule.id);
+    setDraft((current) => ({ ...current, rules: remaining }));
+    setSelectedRuleId(remaining[0]?.id ?? "");
+  }
+
+  async function saveDraft() {
+    setBusy(true);
+    try {
+      await onSave(draft);
+      onClose();
+    } catch (error) {
+      onStatus({ tone: "warn", text: String(error) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div
+      className="navigation-links-overlay"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget && !busy) onClose();
+      }}
+    >
+      <section aria-label="导航链接管理" className="navigation-links-dialog" role="dialog">
+        <header className="navigation-links-header">
+          <div>
+            <span>资料库导航</span>
+            <strong>链接规则</strong>
+          </div>
+          <div className="button-row">
+            <button disabled={!entries.length || busy} onClick={addRule}>
+              <Plus size={16} />
+              新增规则
+            </button>
+            <button className="icon-button neutral" disabled={busy} onClick={onClose} title="关闭">
+              <X size={18} />
+            </button>
+          </div>
+        </header>
+        <div className="navigation-links-body">
+          <aside className="navigation-links-list">
+            {draft.rules.map((rule) => {
+              const aliases = rule.aliases[language]?.length
+                ? rule.aliases[language]
+                : rule.aliases[fallbackLanguage] ?? [];
+              const ruleIssues = issuesByRule.get(rule.id) ?? [];
+              return (
+                <button
+                  className={selectedRuleId === rule.id ? "active" : ""}
+                  key={rule.id}
+                  onClick={() => setSelectedRuleId(rule.id)}
+                >
+                  <span>
+                    <strong>{aliases.join("、") || "未填写别名"}</strong>
+                    <small>{rule.targetEntryId}</small>
+                  </span>
+                  <em className={ruleIssues.length ? "warn" : rule.enabled ? "ok" : "off"}>
+                    {ruleIssues.length ? ruleIssues.length : rule.enabled ? "启用" : "停用"}
+                  </em>
+                </button>
+              );
+            })}
+            {!draft.rules.length && (
+              <div className="navigation-links-empty">还没有链接规则。</div>
+            )}
+          </aside>
+          <main className="navigation-links-editor">
+            {selectedRule ? (
+              <>
+                <div className="navigation-links-fields">
+                  <label className="wide">
+                    <span>{languageName(language)}别名</span>
+                    <textarea
+                      placeholder="多个别名使用逗号或换行分隔"
+                      value={(selectedRule.aliases[language] ?? []).join("，")}
+                      onChange={(event) =>
+                        updateRule({
+                          aliases: {
+                            ...selectedRule.aliases,
+                            [language]: event.target.value
+                              .split(/[，,\n]/)
+                              .map((value) => value.trim())
+                              .filter(Boolean),
+                          },
+                        })
+                      }
+                    />
+                  </label>
+                  <label>
+                    <span>目标知识类型</span>
+                    <select
+                      value={selectedRule.targetTemplateId}
+                      onChange={(event) => {
+                        const templateId = event.target.value;
+                        setTargetQuery("");
+                        updateRule({
+                          targetTemplateId: templateId,
+                          targetEntryId:
+                            entries.find((entry) => entry.templateId === templateId)?.id ?? "",
+                        });
+                      }}
+                    >
+                      {templates
+                        .filter((template) =>
+                          entries.some((entry) => entry.templateId === template.id),
+                        )
+                        .map((template) => (
+                        <option key={template.id} value={template.id}>
+                          {localizeTemplate(template, language, fallbackLanguage).name}
+                        </option>
+                        ))}
+                    </select>
+                  </label>
+                  <label className="navigation-target-picker">
+                    <span>目标条目</span>
+                    <input
+                      aria-label="搜索目标条目"
+                      placeholder="搜索名称或 ID"
+                      value={targetQuery}
+                      onChange={(event) => setTargetQuery(event.target.value)}
+                    />
+                    <select
+                      aria-label="目标条目"
+                      value={selectedRule.targetEntryId}
+                      onChange={(event) => updateRule({ targetEntryId: event.target.value })}
+                    >
+                      {visibleTargetEntries.map((entry) => {
+                        const localizedTemplate = targetTemplate
+                          ? localizeTemplate(targetTemplate, language, fallbackLanguage)
+                          : undefined;
+                        const localizedEntry = targetTemplate
+                          ? localizeEntry(
+                              entry,
+                              language,
+                              fallbackLanguage,
+                              targetTemplate,
+                            )
+                          : entry;
+                        return (
+                          <option key={entry.id} value={entry.id}>
+                            {localizedTemplate
+                              ? entryTitle(localizedTemplate, localizedEntry)
+                              : entry.title} ({entry.id})
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </label>
+                  <label>
+                    <span>生效范围</span>
+                    <select
+                      value={selectedRule.sourceTemplateIds.length ? "specific" : "all"}
+                      onChange={(event) =>
+                        updateRule({
+                          sourceTemplateIds:
+                            event.target.value === "all" ? [] : [templates[0]?.id ?? ""].filter(Boolean),
+                        })
+                      }
+                    >
+                      <option value="all">所有知识类型</option>
+                      <option value="specific">指定知识类型</option>
+                    </select>
+                  </label>
+                  <label className="navigation-links-enabled">
+                    <input
+                      checked={selectedRule.enabled}
+                      onChange={(event) => updateRule({ enabled: event.target.checked })}
+                      type="checkbox"
+                    />
+                    <span>启用规则</span>
+                  </label>
+                </div>
+                {selectedRule.sourceTemplateIds.length > 0 && (
+                  <div className="navigation-links-scope">
+                    {templates.map((template) => (
+                      <label key={template.id}>
+                        <input
+                          checked={selectedRule.sourceTemplateIds.includes(template.id)}
+                          onChange={(event) =>
+                            updateRule({
+                              sourceTemplateIds: event.target.checked
+                                ? [...selectedRule.sourceTemplateIds, template.id]
+                                : selectedRule.sourceTemplateIds.filter((id) => id !== template.id),
+                            })
+                          }
+                          type="checkbox"
+                        />
+                        <span>{localizeTemplate(template, language, fallbackLanguage).name}</span>
+                      </label>
+                    ))}
+                  </div>
+                )}
+                {(issuesByRule.get(selectedRule.id) ?? []).map((issue) => (
+                  <div className="navigation-link-issue" key={`${issue.tone}-${issue.message}`}>
+                    <AlertCircle size={15} />
+                    {issue.message}
+                  </div>
+                ))}
+                <div className="navigation-links-editor-actions">
+                  <button className="danger-ghost" disabled={busy} onClick={deleteSelectedRule}>
+                    <Trash2 size={16} />
+                    删除规则
+                  </button>
+                </div>
+              </>
+            ) : (
+              <div className="navigation-links-empty">选择或新增一条链接规则。</div>
+            )}
+          </main>
+        </div>
+        <footer className="navigation-links-footer">
+          <span>{draft.rules.length} 条规则 · {issues.length} 个问题</span>
+          <button className="source-update-primary" disabled={busy} onClick={() => void saveDraft()}>
+            <Save size={16} />
+            保存链接表
+          </button>
+        </footer>
+      </section>
+    </div>
+  );
+}
+
 function SourceUpdateDialog({
+  config,
   fallbackLanguage,
   language,
   libraryDir,
@@ -4974,9 +5705,12 @@ function SourceUpdateDialog({
   onClose,
   onRefresh,
   onResolve,
+  onResolveAll,
+  onSaveConfig,
   onSaveRun,
   onStatus,
 }: {
+  config: SourceUpdateConfig;
   fallbackLanguage: LanguageCode;
   language: LanguageCode;
   libraryDir: string;
@@ -4993,12 +5727,19 @@ function SourceUpdateDialog({
     action: "apply" | "ignore",
     entry?: KnowledgeEntry,
   ) => Promise<unknown>;
+  onResolveAll: (
+    runId: string,
+    action: "abandon" | "ignore-all",
+  ) => Promise<unknown>;
+  onSaveConfig: (config: SourceUpdateConfig) => Promise<unknown>;
   onSaveRun: (run: SourceUpdateRun) => Promise<unknown>;
   onStatus: (status: Status) => void;
 }) {
   const [filter, setFilter] = useState<SourceUpdateFilter>("all");
   const [selectedKey, setSelectedKey] = useState("");
   const [draftEntry, setDraftEntry] = useState<KnowledgeEntry>();
+  const [scopeOpen, setScopeOpen] = useState(false);
+  const [targetPaths, setTargetPaths] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
 
   const pendingBaselines = useMemo(
@@ -5007,11 +5748,12 @@ function SourceUpdateDialog({
   );
   const proposalRows = useMemo(
     () =>
-      runs.flatMap((run) =>
-        run.proposals
+      runs.flatMap((run) => {
+        if (run.status === "superseded" || run.status === "abandoned") return [];
+        return run.proposals
           .filter((proposal) => filter === "all" || proposal.kind === filter)
-          .map((proposal) => ({ run, proposal })),
-      ),
+          .map((proposal) => ({ run, proposal }));
+      }),
     [filter, runs],
   );
   const availableKeys = useMemo(
@@ -5020,6 +5762,15 @@ function SourceUpdateDialog({
       ...proposalRows.map(({ run, proposal }) => `${run.id}:${proposal.id}`),
     ],
     [pendingBaselines, proposalRows],
+  );
+  const activeRun = useMemo(
+    () =>
+      runs.find(
+        (run) =>
+          run.status === "reviewing" &&
+          run.proposals.some((proposal) => proposal.status === "pending"),
+      ),
+    [runs],
   );
 
   useEffect(() => {
@@ -5044,6 +5795,20 @@ function SourceUpdateDialog({
         : undefined,
     );
   }, [selectedProposal]);
+
+  useEffect(() => {
+    if (!open) return;
+    const saved = new Map(config.targets.map((target) => [target.templateId, target.path]));
+    const useDefaults = !config.updatedAt;
+    setTargetPaths(
+      Object.fromEntries(
+        templates.map((template) => [
+          template.id,
+          saved.get(template.id) ?? (useDefaults ? defaultSourceTargetPath(template.id) : ""),
+        ]),
+      ),
+    );
+  }, [config, open, templates]);
 
   if (!open) return null;
 
@@ -5097,6 +5862,17 @@ function SourceUpdateDialog({
     await onSaveRun(nextRun);
   }
 
+  async function saveScope() {
+    await onSaveConfig({
+      schemaVersion: 1,
+      targets: templates.map((template) => ({
+        templateId: template.id,
+        path: targetPaths[template.id]?.trim() ?? "",
+      })),
+    });
+    setScopeOpen(false);
+  }
+
   const filterItems: Array<{ id: SourceUpdateFilter; label: string }> = [
     { id: "all", label: "全部" },
     { id: "apc-function", label: "代码块" },
@@ -5115,6 +5891,14 @@ function SourceUpdateDialog({
             <strong>源更新审核</strong>
           </div>
           <div className="button-row">
+            <button
+              className={scopeOpen ? "active" : ""}
+              disabled={busy}
+              onClick={() => setScopeOpen((current) => !current)}
+            >
+              <FolderCog size={16} />
+              扫描范围
+            </button>
             <button disabled={loading || busy} onClick={() => void runAction(onRefresh)}>
               <RefreshCw size={16} />
               刷新
@@ -5125,19 +5909,108 @@ function SourceUpdateDialog({
           </div>
         </header>
 
-        <div className="source-update-filters">
+        <div className={`source-update-filters ${scopeOpen ? "scope-active" : ""}`}>
           {filterItems.map((item) => (
             <button
               className={filter === item.id ? "active" : ""}
+              disabled={scopeOpen}
               key={item.id}
               onClick={() => setFilter(item.id)}
             >
               {item.label}
             </button>
           ))}
+          {!scopeOpen && activeRun && (
+            <div className="source-update-batch-actions">
+              <button
+                className="danger-ghost"
+                disabled={busy}
+                onClick={() => {
+                  if (!window.confirm("确认放弃本批全部记录？下次扫描仍会重新生成这些变化。")) return;
+                  void runAction(() => onResolveAll(activeRun.id, "abandon"));
+                }}
+              >
+                <Trash2 size={16} />
+                放弃所有记录
+              </button>
+              <button
+                disabled={busy}
+                onClick={() => {
+                  if (!window.confirm("确认忽略本批全部记录并推进基线？下次扫描不会再次出现这些变化。")) return;
+                  void runAction(() => onResolveAll(activeRun.id, "ignore-all"));
+                }}
+              >
+                <CircleSlash2 size={16} />
+                忽略所有记录
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="source-update-body">
+          {scopeOpen ? (
+            <section className="source-update-scope">
+              <header>
+                <div>
+                  <span>知识类型</span>
+                  <strong>目标路径</strong>
+                </div>
+                <button
+                  disabled={busy}
+                  onClick={() =>
+                    setTargetPaths(
+                      Object.fromEntries(
+                        templates.map((template) => [
+                          template.id,
+                          defaultSourceTargetPath(template.id),
+                        ]),
+                      ),
+                    )
+                  }
+                >
+                  <RotateCcw size={16} />
+                  恢复默认
+                </button>
+              </header>
+              <div className="source-update-targets">
+                {templates.map((template) => {
+                  const localized = localizeTemplate(template, language, fallbackLanguage);
+                  return (
+                    <label key={template.id}>
+                      <span>
+                        <TemplateIcon src="" template={template} />
+                        <span>
+                          <strong>{localized.name}</strong>
+                          <small>{template.id}</small>
+                        </span>
+                      </span>
+                      <input
+                        value={targetPaths[template.id] ?? ""}
+                        placeholder="Assets/..."
+                        onChange={(event) =>
+                          setTargetPaths((current) => ({
+                            ...current,
+                            [template.id]: event.target.value,
+                          }))
+                        }
+                      />
+                    </label>
+                  );
+                })}
+              </div>
+              <footer>
+                <button
+                  className="source-update-primary"
+                  disabled={busy}
+                  onClick={() => void runAction(saveScope)}
+                >
+                  <Save size={16} />
+                  保存范围
+                </button>
+              </footer>
+            </section>
+          ) : (
+            <>
           <aside className="source-update-list">
             {pendingBaselines.map((run) => (
               <button
@@ -5149,7 +6022,7 @@ function SourceUpdateDialog({
                   <GitCompareArrows size={17} />
                 </span>
                 <span>
-                  <strong>初始源基线</strong>
+                  <strong>{run.baselineReason === "scope-changed" ? "扫描范围基线" : "初始源基线"}</strong>
                   <small>{formatDate(run.createdAt)}</small>
                 </span>
                 <em>待确认</em>
@@ -5190,8 +6063,8 @@ function SourceUpdateDialog({
               <div className="source-update-baseline">
                 <div className="source-update-title-row">
                   <div>
-                    <span>首次盘点</span>
-                    <h2>确认 Unity 源基线</h2>
+                    <span>{baselineRun.baselineReason === "scope-changed" ? "范围变更" : "首次盘点"}</span>
+                    <h2>{baselineRun.baselineReason === "scope-changed" ? "确认新的扫描范围基线" : "确认 Unity 源基线"}</h2>
                   </div>
                   <span className="source-update-state pending">待确认</span>
                 </div>
@@ -5368,6 +6241,8 @@ function SourceUpdateDialog({
               <div className="source-update-empty">选择一项源更新查看详情。</div>
             )}
           </main>
+            </>
+          )}
         </div>
       </section>
     </div>
@@ -5383,6 +6258,15 @@ function sourceUpdateKindLabel(kind: SourceUpdateKind) {
     "shared-localization": "本地化",
   };
   return labels[kind];
+}
+
+function defaultSourceTargetPath(templateId: string) {
+  if (templateId === "apc-function") return "Assets/SO/APC/Function";
+  if (templateId === "apc-napc-nested-variable") {
+    return "Assets/SO/APC/NestedVariable";
+  }
+  if (templateId === "tile") return "Assets/SO/Tile/CustomTile";
+  return "";
 }
 
 function changeTypeLabel(changeType: SourceUpdateProposal["changeType"]) {
@@ -5821,12 +6705,17 @@ function LanguageSelect({
 }
 
 function EntryEditor({
+  canNavigateBack,
   emptyLanguages,
   entry,
+  entries,
   fallbackLanguage,
   language,
   libraryDir,
   markdown,
+  navigationLinks,
+  onNavigateBack,
+  onNavigateToEntry,
   onDelete,
   onEdit,
   onExport,
@@ -5838,12 +6727,17 @@ function EntryEditor({
   template,
   view,
 }: {
+  canNavigateBack: boolean;
   emptyLanguages: LanguageEmptyMap;
   entry?: KnowledgeEntry;
+  entries: KnowledgeEntry[];
   fallbackLanguage: LanguageCode;
   language: LanguageCode;
   libraryDir: string;
   markdown: string;
+  navigationLinks: NavigationLinksFile;
+  onNavigateBack: () => void;
+  onNavigateToEntry: (target: { templateId: string; entryId: string }) => void;
   onDelete: () => void;
   onEdit: () => void;
   onExport: () => void;
@@ -5859,6 +6753,27 @@ function EntryEditor({
   const markdownSegments = useMemo(
     () => parseRichImageMarkdown(markdown),
     [markdown],
+  );
+  const navigationRemarkPlugin = useMemo(
+    () =>
+      entry && template
+        ? createNavigationRemarkPlugin({
+            currentEntryId: entry.id,
+            entries,
+            fallbackLanguage,
+            language,
+            navigationLinks,
+            sourceTemplateId: template.id,
+          })
+        : undefined,
+    [
+      entries,
+      entry,
+      fallbackLanguage,
+      language,
+      navigationLinks,
+      template,
+    ],
   );
 
   useEffect(() => {
@@ -5943,6 +6858,14 @@ function EntryEditor({
             <strong>{entryTitle(template, entry)}</strong>
           </div>
           <div className="button-row">
+            <button
+              className="icon-button neutral"
+              disabled={!canNavigateBack}
+              onClick={onNavigateBack}
+              title="返回上一条"
+            >
+              <ArrowLeft size={17} />
+            </button>
             <LanguageSelect
               emptyLanguages={emptyLanguages}
               value={language}
@@ -5984,6 +6907,22 @@ function EntryEditor({
             ) : (
               <ReactMarkdown
                 components={{
+                  a: ({ children, href }) => {
+                    const target = parseNavigationEntryHref(href);
+                    return (
+                      <a
+                        className={target ? "entry-navigation-link" : undefined}
+                        href={href}
+                        onClick={(event) => {
+                          if (!target) return;
+                          event.preventDefault();
+                          onNavigateToEntry(target);
+                        }}
+                      >
+                        {children}
+                      </a>
+                    );
+                  },
                   img: ({ alt, src }) => (
                     <MarkdownPreviewImage
                       alt={alt ?? ""}
@@ -5994,7 +6933,11 @@ function EntryEditor({
                   ),
                 }}
                 key={`markdown-${index}`}
-                remarkPlugins={[remarkGfm]}
+                remarkPlugins={
+                  navigationRemarkPlugin
+                    ? [remarkGfm, navigationRemarkPlugin]
+                    : [remarkGfm]
+                }
               >
                 {segment.content}
               </ReactMarkdown>

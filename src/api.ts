@@ -8,7 +8,9 @@ import type {
   KnowledgeEntry,
   KnowledgeTemplate,
   LibraryState,
+  NavigationLinksFile,
   ProgressTask,
+  SourceUpdateConfig,
   SourceUpdateRun,
 } from "./types";
 
@@ -93,6 +95,7 @@ const assetCache = new Map<string, Promise<string>>();
 const remoteCachePrefix = "ap-wiki.remote-cache.";
 const syncStateEvent = "apwiki-sync-state";
 const sourceUpdateStoragePrefix = "ap-wiki.source-updates.";
+const sourceUpdateConfigStoragePrefix = "ap-wiki.source-update-config.";
 let runtimeAccess: RuntimeAccess = { mode: "local" };
 
 class RemoteHttpError extends Error {
@@ -142,6 +145,10 @@ function remoteCacheKey(serverUrl = runtimeAccess.serverUrl ?? "") {
 
 function sourceUpdateStorageKey(libraryDir: string) {
   return `${sourceUpdateStoragePrefix}${libraryDir || "preview"}`;
+}
+
+function sourceUpdateConfigStorageKey(libraryDir: string) {
+  return `${sourceUpdateConfigStoragePrefix}${libraryDir || "preview"}`;
 }
 
 function normalizeServerUrl(value?: string) {
@@ -383,6 +390,50 @@ export async function loadSourceUpdateRuns(
   return raw ? (JSON.parse(raw) as SourceUpdateRun[]) : [];
 }
 
+export async function loadSourceUpdateConfig(
+  libraryDir: string,
+): Promise<SourceUpdateConfig> {
+  if (runtimeAccess.mode === "remote") {
+    return { schemaVersion: 1, targets: [] };
+  }
+  if (isTauri()) {
+    return invoke<SourceUpdateConfig>("load_source_update_config", { libraryDir });
+  }
+  const raw = localStorage.getItem(sourceUpdateConfigStorageKey(libraryDir));
+  return raw
+    ? (JSON.parse(raw) as SourceUpdateConfig)
+    : { schemaVersion: 1, targets: [] };
+}
+
+export async function saveSourceUpdateConfig(
+  libraryDir: string,
+  config: SourceUpdateConfig,
+) {
+  if (runtimeAccess.mode === "remote") {
+    throw new Error("源更新扫描范围仅支持本地资料库。");
+  }
+  const next = { ...config, updatedAt: new Date().toISOString() };
+  if (isTauri()) {
+    return invoke<SourceUpdateConfig>("save_source_update_config", {
+      config: next,
+      libraryDir,
+    });
+  }
+  localStorage.setItem(sourceUpdateConfigStorageKey(libraryDir), JSON.stringify(next));
+  const runs = await loadSourceUpdateRuns(libraryDir);
+  localStorage.setItem(
+    sourceUpdateStorageKey(libraryDir),
+    JSON.stringify(
+      runs.map((run) =>
+        run.status === "reviewing" || run.status === "baseline-pending"
+          ? { ...run, status: "superseded", completedAt: next.updatedAt }
+          : run,
+      ),
+    ),
+  );
+  return next;
+}
+
 export async function saveSourceUpdateRun(
   libraryDir: string,
   run: SourceUpdateRun,
@@ -490,6 +541,44 @@ export async function resolveSourceUpdateProposal(
     proposals,
     status: completed ? "completed" : run.status,
     completedAt: completed ? resolvedAt : run.completedAt,
+  });
+}
+
+export async function resolveSourceUpdateRunBatch(
+  libraryDir: string,
+  runId: string,
+  action: "abandon" | "ignore-all",
+) {
+  const resolvedAt = new Date().toISOString();
+  if (runtimeAccess.mode === "remote") {
+    throw new Error("源更新批处理仅支持本地资料库。");
+  }
+  if (isTauri()) {
+    return invoke<SourceUpdateRun>("resolve_source_update_run_batch", {
+      action,
+      libraryDir,
+      resolvedAt,
+      runId,
+    });
+  }
+  const runs = await loadSourceUpdateRuns(libraryDir);
+  const run = runs.find((item) => item.id === runId);
+  if (!run || run.runType !== "changes" || run.status !== "reviewing") {
+    throw new Error("没有找到可处理的源更新批次。");
+  }
+  const proposals =
+    action === "ignore-all"
+      ? run.proposals.map((proposal) =>
+          proposal.status === "pending"
+            ? { ...proposal, status: "ignored" as const, resolvedAt }
+            : proposal,
+        )
+      : run.proposals;
+  return saveSourceUpdateRun(libraryDir, {
+    ...run,
+    proposals,
+    status: action === "abandon" ? "abandoned" : "completed",
+    completedAt: resolvedAt,
   });
 }
 
@@ -615,6 +704,28 @@ export async function loadLibraryWithProgress(
 
 export async function loadLibrary(libraryDir: string): Promise<LibraryState> {
   return loadLibraryWithProgress(libraryDir);
+}
+
+export async function saveNavigationLinks(
+  libraryDir: string,
+  navigationLinks: NavigationLinksFile,
+) {
+  if (isRemoteMode()) {
+    throw new Error("远程资料库暂不支持导航链接表。");
+  }
+  const next = { ...navigationLinks, updatedAt: new Date().toISOString() };
+  if (isTauri()) {
+    return invoke<NavigationLinksFile>("save_navigation_links", {
+      libraryDir,
+      navigationLinks: next,
+    });
+  }
+  const state = await loadLibrary(libraryDir);
+  localStorage.setItem(
+    browserLibraryKey(libraryDir),
+    JSON.stringify({ ...state, navigationLinks: next }),
+  );
+  return next;
 }
 
 export async function saveTemplate(libraryDir: string, template: KnowledgeTemplate) {

@@ -7,7 +7,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, extname, join, relative, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 const args = parseArgs(process.argv.slice(2));
 const sourceRoot = resolve(
@@ -19,6 +19,7 @@ const libraryRoot = resolve(
 const updateRoot = join(libraryRoot, "source-updates");
 const runsRoot = join(updateRoot, "runs");
 const baselinePath = join(updateRoot, "baseline.json");
+const configPath = join(updateRoot, "config.json");
 const supportedLanguages = ["zh", "en", "ja", "ko", "it", "es", "de", "pt", "ru"];
 
 main();
@@ -30,37 +31,46 @@ function main() {
   assertFile(join(libraryRoot, ".apwiki-library.json"), "AP Wiki marker");
   assertInside(updateRoot, libraryRoot);
 
-  if (existsSync(baselinePath)) {
-    const pending = findPendingChangeRun();
+  const sourceConfig = loadSourceUpdateConfig();
+  const baseline = existsSync(baselinePath) ? readJson(baselinePath) : undefined;
+  const scopeChanged = Boolean(
+    baseline &&
+      sourceConfig &&
+      baseline.scopeHash !== sourceConfig.scopeHash,
+  );
+  if (baseline && !scopeChanged) {
+    const pending = findPendingChangeRun(sourceConfig?.scopeHash);
     if (pending) {
       console.log(JSON.stringify({ status: "review-pending", runFile: pending }, null, 2));
       return;
     }
   }
 
-  const entryIndex = loadEntryIndex();
+  const entryIndex = loadEntryIndex(sourceConfig?.targets);
   const dependencyIndex = loadDependencyIndex(entryIndex);
-  const files = collectTrackedFiles();
+  const files = collectTrackedFiles(sourceConfig?.targets);
   const manifest = {
     schemaVersion: 1,
     sourceRoot,
     createdAt: new Date().toISOString(),
+    ...(sourceConfig
+      ? { scopeHash: sourceConfig.scopeHash, targets: sourceConfig.targets }
+      : {}),
     files: files.map((item) => describeFile(item, entryIndex, dependencyIndex)),
   };
 
-  if (!existsSync(baselinePath)) {
-    const existing = findPendingBaselineRun();
+  if (!baseline || scopeChanged) {
+    const existing = findPendingBaselineRun(sourceConfig?.scopeHash);
     if (existing) {
       console.log(JSON.stringify({ status: "baseline-pending", runFile: existing }, null, 2));
       return;
     }
-    const run = createBaselineRun(manifest);
+    const run = createBaselineRun(manifest, baseline ? "scope-changed" : "initial");
     const runFile = writeRun(run, manifest);
     console.log(JSON.stringify({ status: "baseline-created", runFile, summary: run.summary }, null, 2));
     return;
   }
 
-  const baseline = readJson(baselinePath);
   if (baseline.sourceRoot && resolve(baseline.sourceRoot) !== sourceRoot) {
     throw new Error(
       `Baseline belongs to a different source root: ${baseline.sourceRoot}`,
@@ -88,7 +98,8 @@ function main() {
   console.log(JSON.stringify({ status: "changes-found", runFile, summary: run.summary }, null, 2));
 }
 
-function collectTrackedFiles() {
+function collectTrackedFiles(configuredTargets) {
+  if (configuredTargets) return collectConfiguredFiles(configuredTargets);
   const tracked = new Map();
   const specs = [
     ["Assets/SO/APC/Function", "apc-function", new Set([".asset", ".meta"])],
@@ -151,13 +162,28 @@ function collectTrackedFiles() {
   );
 }
 
-function addTrackedFile(target, file, kind) {
+function collectConfiguredFiles(targets) {
+  const tracked = new Map();
+  for (const target of targets) {
+    const kind = kindForTemplate(target.templateId);
+    const path = resolveConfiguredTargetPath(target.path);
+    const files = statSync(path).isDirectory()
+      ? walkFiles(path)
+      : [path];
+    for (const file of files) addTrackedFile(tracked, file, kind, target.templateId);
+  }
+  return [...tracked.values()].sort((left, right) =>
+    left.relativePath.localeCompare(right.relativePath, "en"),
+  );
+}
+
+function addTrackedFile(target, file, kind, templateId) {
   const relativePath = unityPath(relative(sourceRoot, file));
   if (relativePath.startsWith("../") || relativePath === "..") return;
   const current = target.get(relativePath);
   const priority = kindPriority(kind);
   if (!current || priority < kindPriority(current.kind)) {
-    target.set(relativePath, { path: file, relativePath, kind });
+    target.set(relativePath, { path: file, relativePath, kind, templateId });
   }
 }
 
@@ -206,6 +232,7 @@ function describeFile(item, entryIndex, dependencyIndex) {
   return {
     path: item.relativePath,
     kind: item.kind,
+    templateId: item.templateId,
     hash: createHash("sha256").update(bytes).digest("hex"),
     size: bytes.length,
     sourceId: sourceId || undefined,
@@ -216,11 +243,13 @@ function describeFile(item, entryIndex, dependencyIndex) {
   };
 }
 
-function loadEntryIndex() {
+function loadEntryIndex(configuredTargets) {
   const byId = new Map();
   const bySourceId = new Map();
   const tiles = new Map();
-  const templates = ["apc-function", "apc-napc-nested-variable", "tile"];
+  const templates = configuredTargets
+    ? [...new Set(configuredTargets.map((target) => target.templateId))]
+    : ["apc-function", "apc-napc-nested-variable", "tile"];
   for (const templateId of templates) {
     const root = join(libraryRoot, "entries", templateId);
     if (!existsSync(root)) continue;
@@ -243,8 +272,7 @@ function loadEntryIndex() {
         translations,
       };
       byId.set(entry.id, entry);
-      const kind =
-        templateId === "apc-napc-nested-variable" ? "apc-nested-variable" : templateId;
+      const kind = kindForTemplate(templateId);
       const sourceId = String(entry.values?.ID || "").trim();
       if (sourceId) addMapValue(bySourceId, `${kind}\u0000${sourceId}`, entry.id);
       if (templateId === "tile") {
@@ -289,7 +317,7 @@ function loadDependencyIndex(entryIndex) {
   return result;
 }
 
-function createBaselineRun(manifest) {
+function createBaselineRun(manifest, baselineReason) {
   const byKind = countBy(manifest.files, (item) => item.kind);
   return {
     schemaVersion: 1,
@@ -300,6 +328,10 @@ function createBaselineRun(manifest) {
     sourceRoot,
     libraryRoot,
     manifestFile: "manifest.json",
+    baselineReason,
+    ...(manifest.scopeHash
+      ? { scopeHash: manifest.scopeHash, targets: manifest.targets }
+      : {}),
     summary: {
       totalFiles: manifest.files.length,
       added: 0,
@@ -339,7 +371,7 @@ function createChangeRun(manifest, changes, entryIndex) {
         sourceGuid: record.sourceGuid,
         sourcePath: record.path,
         entryId: entryId || undefined,
-        templateId: currentEntry?.templateId,
+        templateId: currentEntry?.templateId || record.templateId,
         title,
         summary: `${changeLabel(change.type)}：${record.path}`,
         changedFields: [],
@@ -360,6 +392,9 @@ function createChangeRun(manifest, changes, entryIndex) {
     sourceRoot,
     libraryRoot,
     manifestFile: "manifest.json",
+    ...(manifest.scopeHash
+      ? { scopeHash: manifest.scopeHash, targets: manifest.targets }
+      : {}),
     summary: {
       totalFiles: manifest.files.length,
       added: changes.filter((item) => item.type === "added").length,
@@ -399,18 +434,22 @@ function writeRun(run, manifest) {
   return join(runDir, "run.json");
 }
 
-function findPendingBaselineRun() {
+function findPendingBaselineRun(scopeHash) {
   if (!existsSync(runsRoot)) return "";
   for (const folder of childFolders(runsRoot).reverse()) {
     const runPath = join(folder, "run.json");
     if (!existsSync(runPath)) continue;
     const run = readJson(runPath);
-    if (run.runType === "baseline" && run.status === "baseline-pending") return runPath;
+    if (
+      run.runType === "baseline" &&
+      run.status === "baseline-pending" &&
+      run.scopeHash === scopeHash
+    ) return runPath;
   }
   return "";
 }
 
-function findPendingChangeRun() {
+function findPendingChangeRun(scopeHash) {
   if (!existsSync(runsRoot)) return "";
   for (const folder of childFolders(runsRoot).reverse()) {
     const runPath = join(folder, "run.json");
@@ -419,12 +458,64 @@ function findPendingChangeRun() {
     if (
       run.runType === "changes" &&
       run.status === "reviewing" &&
+      run.scopeHash === scopeHash &&
       run.proposals?.some((proposal) => proposal.status === "pending")
     ) {
       return runPath;
     }
   }
   return "";
+}
+
+function loadSourceUpdateConfig() {
+  if (!existsSync(configPath)) return undefined;
+  const config = readJson(configPath);
+  if (config.schemaVersion !== 1 || !Array.isArray(config.targets)) {
+    throw new Error(`Unsupported source-update config: ${configPath}`);
+  }
+  const seen = new Set();
+  const targets = config.targets
+    .map((target) => ({
+      templateId: String(target.templateId || "").trim(),
+      path: String(target.path || "").trim(),
+    }))
+    .filter((target) => target.templateId && target.path)
+    .map((target) => {
+      if (seen.has(target.templateId)) {
+        throw new Error(`Duplicate source-update target: ${target.templateId}`);
+      }
+      seen.add(target.templateId);
+      const path = resolveConfiguredTargetPath(target.path);
+      return {
+        templateId: target.templateId,
+        path: unityPath(relative(sourceRoot, path)) || ".",
+      };
+    })
+    .sort((left, right) => left.templateId.localeCompare(right.templateId, "en"));
+  return {
+    targets,
+    scopeHash: createHash("sha256").update(JSON.stringify(targets)).digest("hex"),
+  };
+}
+
+function resolveConfiguredTargetPath(value) {
+  const path = isAbsolute(value)
+    ? resolve(value)
+    : resolve(sourceRoot, ...unityPath(value).split("/").filter(Boolean));
+  if (path !== sourceRoot && !path.startsWith(`${sourceRoot}${sep}`)) {
+    throw new Error(`Source-update target must stay inside ${sourceRoot}: ${value}`);
+  }
+  if (!existsSync(path)) {
+    throw new Error(`Source-update target not found: ${path}`);
+  }
+  return path;
+}
+
+function kindForTemplate(templateId) {
+  if (templateId === "apc-function") return "apc-function";
+  if (templateId === "apc-napc-nested-variable") return "apc-nested-variable";
+  if (templateId === "tile") return "tile";
+  return "shared-code";
 }
 
 function sourceIdFromText(kind, text) {
@@ -497,7 +588,7 @@ function walkFiles(root, extensions) {
   for (const item of readdirSync(root, { withFileTypes: true })) {
     const path = join(root, item.name);
     if (item.isDirectory()) result.push(...walkFiles(path, extensions));
-    else if (item.isFile() && extensions.has(fileExtension(path))) result.push(path);
+    else if (item.isFile() && (!extensions || extensions.has(fileExtension(path)))) result.push(path);
   }
   return result;
 }

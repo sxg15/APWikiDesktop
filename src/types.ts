@@ -119,6 +119,21 @@ export interface KnowledgeEntryTranslation {
   values?: Record<string, unknown>;
 }
 
+export interface NavigationLinkRule {
+  id: string;
+  targetTemplateId: string;
+  targetEntryId: string;
+  aliases: Partial<Record<LanguageCode, string[]>>;
+  sourceTemplateIds: string[];
+  enabled: boolean;
+}
+
+export interface NavigationLinksFile {
+  schemaVersion: 1;
+  updatedAt?: string;
+  rules: NavigationLinkRule[];
+}
+
 export type SourceUpdateKind =
   | "apc-function"
   | "apc-nested-variable"
@@ -167,15 +182,34 @@ export interface SourceUpdateRunSummary {
   byKind: Partial<Record<SourceUpdateKind, number>>;
 }
 
+export interface SourceUpdateTarget {
+  templateId: string;
+  path: string;
+}
+
+export interface SourceUpdateConfig {
+  schemaVersion: 1;
+  targets: SourceUpdateTarget[];
+  updatedAt?: string;
+}
+
 export interface SourceUpdateRun {
   schemaVersion: 1;
   id: string;
   runType: "baseline" | "changes";
-  status: "baseline-pending" | "reviewing" | "completed";
+  status:
+    | "baseline-pending"
+    | "reviewing"
+    | "completed"
+    | "superseded"
+    | "abandoned";
   createdAt: string;
   sourceRoot: string;
   libraryRoot: string;
   manifestFile: string;
+  scopeHash?: string;
+  targets?: SourceUpdateTarget[];
+  baselineReason?: "initial" | "scope-changed";
   summary: SourceUpdateRunSummary;
   proposals: SourceUpdateProposal[];
   completedAt?: string;
@@ -233,10 +267,12 @@ export interface AdvancedDateRangeFilter {
 }
 
 export type AdvancedSortKey =
+  | "id"
   | "updatedAt"
   | "createdAt"
   | "title"
-  | "completeness";
+  | "completeness"
+  | `field:${string}`;
 
 export type AdvancedSortDirection = "asc" | "desc";
 
@@ -251,6 +287,8 @@ export interface AdvancedEntryFilterState {
   sortDirection: AdvancedSortDirection;
 }
 
+export type AdvancedFilterStateMap = Record<string, AdvancedEntryFilterState>;
+
 export interface AdvancedFilterPreset {
   id: string;
   name: string;
@@ -263,6 +301,7 @@ export type AdvancedFilterPresetMap = Record<string, AdvancedFilterPreset[]>;
 export interface LibraryState {
   templates: KnowledgeTemplate[];
   entries: KnowledgeEntry[];
+  navigationLinks?: NavigationLinksFile;
   initialized?: boolean;
 }
 
@@ -288,6 +327,7 @@ export interface AppSettings {
   displayLanguage?: LanguageCode;
   fallbackLanguage?: LanguageCode;
   advancedFilterPresets?: AdvancedFilterPresetMap;
+  advancedFilterStates?: AdvancedFilterStateMap;
 }
 
 export interface AuthUser {
