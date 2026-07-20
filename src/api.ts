@@ -8,6 +8,9 @@ import type {
   KnowledgeEntry,
   KnowledgeTemplate,
   LibraryState,
+  LocalBackupRestoreResult,
+  LocalBackupSnapshot,
+  LocalBackupState,
   NavigationLinksFile,
   ProgressTask,
   SourceUpdateConfig,
@@ -377,6 +380,70 @@ export async function saveSettings(settings: AppSettings) {
     return;
   }
   localStorage.setItem(settingsKey, JSON.stringify(settings));
+}
+
+export async function listLocalBackups(
+  libraryDir: string,
+): Promise<LocalBackupState> {
+  if (runtimeAccess.mode === "remote") {
+    throw new Error("本地备份仅支持本地资料库。");
+  }
+  if (!isTauri()) {
+    return { backupRoot: "", snapshots: [] };
+  }
+  return invoke<LocalBackupState>("list_local_backups", { libraryDir });
+}
+
+async function runLocalBackupTask<T>(
+  command: "create_local_backup" | "restore_local_backup",
+  taskPrefix: string,
+  args: Record<string, unknown>,
+  onProgress?: (task: ProgressTask) => void,
+) {
+  if (runtimeAccess.mode === "remote") {
+    throw new Error("本地备份仅支持本地资料库。");
+  }
+  if (!isTauri()) {
+    throw new Error("本地备份需要在 AP Wiki 桌面程序中使用。");
+  }
+  const taskId = makeTaskId(taskPrefix);
+  const unlisten = onProgress
+    ? await listen<ProgressEventPayload>(progressEventName, (event) => {
+        if (event.payload.taskId !== taskId) return;
+        onProgress(makeProgressTask(event.payload));
+      })
+    : undefined;
+  try {
+    return await invoke<T>(command, { ...args, taskId });
+  } finally {
+    unlisten?.();
+  }
+}
+
+export function createLocalBackup(
+  libraryDir: string,
+  label: string,
+  onProgress?: (task: ProgressTask) => void,
+) {
+  return runLocalBackupTask<LocalBackupSnapshot>(
+    "create_local_backup",
+    "local-backup-save",
+    { label, libraryDir },
+    onProgress,
+  );
+}
+
+export function restoreLocalBackup(
+  libraryDir: string,
+  snapshotId: string,
+  onProgress?: (task: ProgressTask) => void,
+) {
+  return runLocalBackupTask<LocalBackupRestoreResult>(
+    "restore_local_backup",
+    "local-backup-restore",
+    { libraryDir, snapshotId },
+    onProgress,
+  );
 }
 
 export async function loadSourceUpdateRuns(

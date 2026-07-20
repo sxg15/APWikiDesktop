@@ -306,6 +306,27 @@ export interface LibraryState {
   initialized?: boolean;
 }
 
+export interface LocalBackupSnapshot {
+  schemaVersion: 1;
+  id: string;
+  createdAt: number;
+  label: string;
+  automatic: boolean;
+  fileCount: number;
+  totalBytes: number;
+}
+
+export interface LocalBackupState {
+  backupRoot: string;
+  snapshots: LocalBackupSnapshot[];
+}
+
+export interface LocalBackupRestoreResult {
+  restoredSnapshot: LocalBackupSnapshot;
+  safetySnapshot: LocalBackupSnapshot;
+  cleanupWarning?: string;
+}
+
 export interface ProgressTask {
   id: string;
   name: string;

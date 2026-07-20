@@ -1,10 +1,11 @@
 use base64::{engine::general_purpose, Engine as _};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     fs,
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -51,6 +52,69 @@ struct ProgressEvent {
     message: String,
     done: bool,
     failed: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LocalBackupSnapshot {
+    schema_version: u32,
+    id: String,
+    created_at: u64,
+    label: String,
+    automatic: bool,
+    file_count: usize,
+    total_bytes: u64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LocalBackupState {
+    backup_root: String,
+    snapshots: Vec<LocalBackupSnapshot>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LocalBackupRestoreResult {
+    restored_snapshot: LocalBackupSnapshot,
+    safety_snapshot: LocalBackupSnapshot,
+    cleanup_warning: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LocalBackupFile {
+    path: String,
+    size: u64,
+    sha256: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LocalBackupManifest {
+    schema_version: u32,
+    snapshot_id: String,
+    directories: Vec<String>,
+    files: Vec<LocalBackupFile>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LocalBackupRootMarker {
+    schema_version: u32,
+    library_path: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LocalBackupRestoreJournal {
+    schema_version: u32,
+    library_path: String,
+    snapshot_id: String,
+    safety_snapshot_id: String,
+    staging_path: String,
+    old_path: String,
+    state: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -120,6 +184,7 @@ fn load_library_state(
     library_dir: String,
     progress: ProgressReporter<'_>,
 ) -> Result<LibraryState, String> {
+    recover_interrupted_local_backup_restore(&library_dir)?;
     report_progress(progress, "准备资料库", 0, 1, "正在准备资料库", false, false);
     let initialized = library_initialized(&library_dir);
     let root = ensure_library(&library_dir)?;
@@ -742,6 +807,103 @@ fn resolve_source_update_run_batch(
     Ok(run)
 }
 
+#[tauri::command]
+fn list_local_backups(library_dir: String) -> Result<LocalBackupState, String> {
+    recover_interrupted_local_backup_restore(&library_dir)?;
+    let root = existing_library_root(&library_dir)?;
+    list_local_backup_state(&root)
+}
+
+#[tauri::command]
+fn create_local_backup(
+    window: Window,
+    library_dir: String,
+    label: String,
+    task_id: Option<String>,
+) -> Result<LocalBackupSnapshot, String> {
+    let task_id = task_id.unwrap_or_else(|| "local-backup-save".to_string());
+    let reporter = |stage: &str,
+                    current: usize,
+                    total: usize,
+                    message: String,
+                    done: bool,
+                    failed: bool| {
+        let _ = window.emit(
+            PROGRESS_EVENT,
+            ProgressEvent {
+                task_id: task_id.clone(),
+                task_name: "保存本地备份".to_string(),
+                stage: stage.to_string(),
+                current,
+                total,
+                message,
+                done,
+                failed,
+            },
+        );
+    };
+    recover_interrupted_local_backup_restore(&library_dir)?;
+    let root = existing_library_root(&library_dir)?;
+    let result = create_local_backup_snapshot(&root, &label, false, Some(&reporter));
+    match &result {
+        Ok(snapshot) => reporter(
+            "完成备份",
+            snapshot.file_count,
+            snapshot.file_count,
+            "本地备份已校验并保存".to_string(),
+            true,
+            false,
+        ),
+        Err(error) => reporter("备份失败", 0, 1, error.clone(), false, true),
+    }
+    result
+}
+
+#[tauri::command]
+fn restore_local_backup(
+    window: Window,
+    library_dir: String,
+    snapshot_id: String,
+    task_id: Option<String>,
+) -> Result<LocalBackupRestoreResult, String> {
+    let task_id = task_id.unwrap_or_else(|| "local-backup-restore".to_string());
+    let reporter = |stage: &str,
+                    current: usize,
+                    total: usize,
+                    message: String,
+                    done: bool,
+                    failed: bool| {
+        let _ = window.emit(
+            PROGRESS_EVENT,
+            ProgressEvent {
+                task_id: task_id.clone(),
+                task_name: "回退本地备份".to_string(),
+                stage: stage.to_string(),
+                current,
+                total,
+                message,
+                done,
+                failed,
+            },
+        );
+    };
+    recover_interrupted_local_backup_restore(&library_dir)?;
+    let root = existing_library_root(&library_dir)?;
+    let result = restore_local_backup_snapshot(&root, &snapshot_id, Some(&reporter));
+    match &result {
+        Ok(_) => reporter(
+            "完成回退",
+            1,
+            1,
+            "资料库已回退并完成校验".to_string(),
+            true,
+            false,
+        ),
+        Err(error) => reporter("回退失败", 0, 1, error.clone(), false, true),
+    }
+    result
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -767,7 +929,10 @@ pub fn run() {
             save_source_update_run,
             accept_source_update_baseline,
             resolve_source_update_proposal,
-            resolve_source_update_run_batch
+            resolve_source_update_run_batch,
+            list_local_backups,
+            create_local_backup,
+            restore_local_backup
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -807,6 +972,879 @@ fn mark_library_initialized(root: &Path) -> Result<(), String> {
         &root.join(".apwiki-library.json"),
         &serde_json::json!({ "initialized": true }),
     )
+}
+
+fn existing_library_root(library_dir: &str) -> Result<PathBuf, String> {
+    if library_dir.trim().is_empty() {
+        return Err("Library directory is empty.".to_string());
+    }
+    let root = PathBuf::from(library_dir);
+    if !root.is_dir() {
+        return Err(format!("Library directory was not found: {:?}", root));
+    }
+    root.canonicalize()
+        .map_err(|error| format!("Failed to locate library {:?}: {error}", root))
+}
+
+fn absolute_library_path(library_dir: &str) -> Result<PathBuf, String> {
+    let path = PathBuf::from(library_dir);
+    if path.exists() {
+        return path
+            .canonicalize()
+            .map_err(|error| format!("Failed to locate library {:?}: {error}", path));
+    }
+    let absolute = if path.is_absolute() {
+        path
+    } else {
+        std::env::current_dir()
+            .map_err(|error| format!("Failed to locate current directory: {error}"))?
+            .join(path)
+    };
+    let parent = absolute
+        .parent()
+        .ok_or_else(|| format!("Library path has no parent: {:?}", absolute))?
+        .canonicalize()
+        .map_err(|error| format!("Failed to locate library parent: {error}"))?;
+    let name = absolute
+        .file_name()
+        .ok_or_else(|| format!("Library path has no folder name: {:?}", absolute))?;
+    Ok(parent.join(name))
+}
+
+fn local_backup_root_path(library_root: &Path) -> Result<PathBuf, String> {
+    let parent = library_root
+        .parent()
+        .ok_or_else(|| format!("Library path has no parent: {:?}", library_root))?;
+    let name = library_root
+        .file_name()
+        .and_then(|value| value.to_str())
+        .ok_or_else(|| format!("Library folder name is invalid: {:?}", library_root))?;
+    Ok(parent.join(format!("{name}.apwiki-backups")))
+}
+
+fn path_key(path: &Path) -> String {
+    let value = path.to_string_lossy().replace('/', "\\");
+    if cfg!(windows) {
+        value.to_ascii_lowercase()
+    } else {
+        value
+    }
+}
+
+fn validate_local_backup_marker(
+    backup_root: &Path,
+    library_root: &Path,
+) -> Result<(), String> {
+    let marker_path = backup_root.join(".apwiki-backups.json");
+    if !marker_path.is_file() {
+        return Err(format!(
+            "Backup folder is missing its AP Wiki marker: {:?}",
+            backup_root
+        ));
+    }
+    let marker: LocalBackupRootMarker = read_json(&marker_path)?;
+    if marker.schema_version != 1 {
+        return Err(format!("Unsupported backup schema: {}", marker.schema_version));
+    }
+    if path_key(Path::new(&marker.library_path)) != path_key(library_root) {
+        return Err("Backup folder belongs to a different library.".to_string());
+    }
+    Ok(())
+}
+
+fn ensure_local_backup_root(library_root: &Path) -> Result<PathBuf, String> {
+    let backup_root = local_backup_root_path(library_root)?;
+    if backup_root.exists() {
+        if fs::symlink_metadata(&backup_root)
+            .map_err(|error| format!("Failed to inspect backup folder: {error}"))?
+            .file_type()
+            .is_symlink()
+        {
+            return Err("Backup folder cannot be a symbolic link.".to_string());
+        }
+        if !backup_root.is_dir() {
+            return Err(format!("Backup path is not a folder: {:?}", backup_root));
+        }
+        validate_local_backup_marker(&backup_root, library_root)?;
+    } else {
+        fs::create_dir_all(backup_root.join("snapshots"))
+            .map_err(|error| format!("Failed to create backup folder: {error}"))?;
+        if let Err(error) = write_json_synced(
+            &backup_root.join(".apwiki-backups.json"),
+            &LocalBackupRootMarker {
+                schema_version: 1,
+                library_path: library_root.to_string_lossy().to_string(),
+            },
+        ) {
+            let _ = fs::remove_dir_all(&backup_root);
+            return Err(error);
+        }
+    }
+    let snapshots_root = backup_root.join("snapshots");
+    if snapshots_root.exists()
+        && fs::symlink_metadata(&snapshots_root)
+            .map_err(|error| format!("Failed to inspect snapshots folder: {error}"))?
+            .file_type()
+            .is_symlink()
+    {
+        return Err("Snapshots folder cannot be a symbolic link.".to_string());
+    }
+    fs::create_dir_all(&snapshots_root)
+        .map_err(|error| format!("Failed to create snapshots folder: {error}"))?;
+    Ok(backup_root)
+}
+
+fn list_local_backup_state(library_root: &Path) -> Result<LocalBackupState, String> {
+    let backup_root = local_backup_root_path(library_root)?;
+    if !backup_root.exists() {
+        return Ok(LocalBackupState {
+            backup_root: backup_root.to_string_lossy().to_string(),
+            snapshots: Vec::new(),
+        });
+    }
+    if fs::symlink_metadata(&backup_root)
+        .map_err(|error| format!("Failed to inspect backup folder: {error}"))?
+        .file_type()
+        .is_symlink()
+    {
+        return Err("Backup folder cannot be a symbolic link.".to_string());
+    }
+    validate_local_backup_marker(&backup_root, library_root)?;
+    let snapshots_root = backup_root.join("snapshots");
+    let mut snapshots = Vec::new();
+    if snapshots_root.exists() {
+        if fs::symlink_metadata(&snapshots_root)
+            .map_err(|error| format!("Failed to inspect snapshots folder: {error}"))?
+            .file_type()
+            .is_symlink()
+        {
+            return Err("Snapshots folder cannot be a symbolic link.".to_string());
+        }
+        for folder in child_folders(&snapshots_root)? {
+            if fs::symlink_metadata(&folder)
+                .map_err(|error| format!("Failed to inspect backup snapshot: {error}"))?
+                .file_type()
+                .is_symlink()
+            {
+                return Err("Backup snapshot cannot be a symbolic link.".to_string());
+            }
+            let summary_path = folder.join("snapshot.json");
+            if !summary_path.is_file() {
+                continue;
+            }
+            let snapshot: LocalBackupSnapshot = read_json(&summary_path)?;
+            validate_backup_snapshot_id(&snapshot.id)?;
+            if folder.file_name().and_then(|value| value.to_str()) != Some(&snapshot.id) {
+                return Err(format!("Backup snapshot id does not match {:?}", folder));
+            }
+            snapshots.push(snapshot);
+        }
+    }
+    snapshots.sort_by(|left, right| right.created_at.cmp(&left.created_at));
+    Ok(LocalBackupState {
+        backup_root: backup_root.to_string_lossy().to_string(),
+        snapshots,
+    })
+}
+
+fn backup_timestamp() -> Result<(u64, u128), String> {
+    let duration = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| format!("Failed to create backup timestamp: {error}"))?;
+    Ok((duration.as_millis() as u64, duration.as_nanos()))
+}
+
+fn new_backup_snapshot_id() -> Result<(String, u64), String> {
+    let (created_at, nanos) = backup_timestamp()?;
+    Ok((
+        format!("snapshot-{nanos}-{}", std::process::id()),
+        created_at,
+    ))
+}
+
+fn new_restore_token() -> Result<String, String> {
+    let (_, nanos) = backup_timestamp()?;
+    Ok(format!("{nanos}-{}", std::process::id()))
+}
+
+fn validate_backup_snapshot_id(id: &str) -> Result<(), String> {
+    if id.starts_with("snapshot-")
+        && id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+    {
+        Ok(())
+    } else {
+        Err(format!("Invalid backup snapshot id: {id}"))
+    }
+}
+
+fn clean_backup_label(label: &str, automatic: bool) -> String {
+    let trimmed = label.trim();
+    let fallback = if automatic {
+        "回退前自动备份"
+    } else {
+        "本地版本"
+    };
+    let source = if trimmed.is_empty() { fallback } else { trimmed };
+    source.chars().take(120).collect()
+}
+
+fn relative_backup_path(root: &Path, path: &Path) -> Result<String, String> {
+    let relative = path
+        .strip_prefix(root)
+        .map_err(|_| format!("Path {:?} is outside {:?}", path, root))?;
+    let mut parts = Vec::new();
+    for component in relative.components() {
+        match component {
+            std::path::Component::Normal(value) => parts.push(
+                value
+                    .to_str()
+                    .ok_or_else(|| format!("Backup path is not valid UTF-8: {:?}", path))?
+                    .to_string(),
+            ),
+            _ => return Err(format!("Backup path is unsafe: {:?}", path)),
+        }
+    }
+    if parts.is_empty() {
+        return Err("Backup path cannot be empty.".to_string());
+    }
+    Ok(parts.join("/"))
+}
+
+fn manifest_target(root: &Path, relative: &str) -> Result<PathBuf, String> {
+    if relative.is_empty() || relative.contains('\\') {
+        return Err(format!("Unsafe backup path: {relative}"));
+    }
+    let mut path = root.to_path_buf();
+    for part in relative.split('/') {
+        if part.is_empty() || part == "." || part == ".." {
+            return Err(format!("Unsafe backup path: {relative}"));
+        }
+        path.push(part);
+    }
+    if !path.starts_with(root) {
+        return Err(format!("Backup path escapes its root: {relative}"));
+    }
+    Ok(path)
+}
+
+fn collect_backup_tree(root: &Path) -> Result<(Vec<String>, Vec<(PathBuf, String)>), String> {
+    fn visit(
+        root: &Path,
+        folder: &Path,
+        directories: &mut Vec<String>,
+        files: &mut Vec<(PathBuf, String)>,
+    ) -> Result<(), String> {
+        let mut entries = fs::read_dir(folder)
+            .map_err(|error| format!("Failed to scan {:?}: {error}", folder))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| format!("Failed to scan {:?}: {error}", folder))?;
+        entries.sort_by_key(|entry| entry.file_name().to_string_lossy().to_string());
+        for entry in entries {
+            let path = entry.path();
+            let file_type = entry
+                .file_type()
+                .map_err(|error| format!("Failed to inspect {:?}: {error}", path))?;
+            if file_type.is_symlink() {
+                return Err(format!("Backup does not follow symbolic links: {:?}", path));
+            }
+            let relative = relative_backup_path(root, &path)?;
+            if file_type.is_dir() {
+                directories.push(relative);
+                visit(root, &path, directories, files)?;
+            } else if file_type.is_file() {
+                files.push((path, relative));
+            } else {
+                return Err(format!("Unsupported file type in library: {:?}", path));
+            }
+        }
+        Ok(())
+    }
+
+    let mut directories = Vec::new();
+    let mut files = Vec::new();
+    visit(root, root, &mut directories, &mut files)?;
+    directories.sort();
+    files.sort_by(|left, right| left.1.cmp(&right.1));
+    Ok((directories, files))
+}
+
+fn copy_file_with_hash(source: &Path, target: &Path) -> Result<(u64, String), String> {
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("Failed to create {:?}: {error}", parent))?;
+    }
+    let mut reader = fs::File::open(source)
+        .map_err(|error| format!("Failed to read {:?}: {error}", source))?;
+    let mut writer = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(target)
+        .map_err(|error| format!("Failed to create {:?}: {error}", target))?;
+    let mut hasher = Sha256::new();
+    let mut total = 0u64;
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let count = reader
+            .read(&mut buffer)
+            .map_err(|error| format!("Failed to read {:?}: {error}", source))?;
+        if count == 0 {
+            break;
+        }
+        writer
+            .write_all(&buffer[..count])
+            .map_err(|error| format!("Failed to write {:?}: {error}", target))?;
+        hasher.update(&buffer[..count]);
+        total = total
+            .checked_add(count as u64)
+            .ok_or_else(|| "Backup file size overflowed.".to_string())?;
+    }
+    writer
+        .sync_all()
+        .map_err(|error| format!("Failed to flush {:?}: {error}", target))?;
+    Ok((total, format!("{:x}", hasher.finalize())))
+}
+
+fn hash_file(path: &Path) -> Result<(u64, String), String> {
+    let mut reader = fs::File::open(path)
+        .map_err(|error| format!("Failed to verify {:?}: {error}", path))?;
+    let mut hasher = Sha256::new();
+    let mut total = 0u64;
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let count = reader
+            .read(&mut buffer)
+            .map_err(|error| format!("Failed to verify {:?}: {error}", path))?;
+        if count == 0 {
+            break;
+        }
+        hasher.update(&buffer[..count]);
+        total = total
+            .checked_add(count as u64)
+            .ok_or_else(|| "Verified file size overflowed.".to_string())?;
+    }
+    Ok((total, format!("{:x}", hasher.finalize())))
+}
+
+fn write_json_synced<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    write_json(path, value)?;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .and_then(|file| file.sync_all())
+        .map_err(|error| format!("Failed to flush {:?}: {error}", path))
+}
+
+fn verify_backup_data(
+    data_root: &Path,
+    snapshot: &LocalBackupSnapshot,
+    manifest: &LocalBackupManifest,
+    progress: ProgressReporter<'_>,
+    stage: &str,
+) -> Result<(), String> {
+    if snapshot.schema_version != 1
+        || manifest.schema_version != 1
+        || manifest.snapshot_id != snapshot.id
+    {
+        return Err("Backup metadata is inconsistent.".to_string());
+    }
+    if snapshot.file_count != manifest.files.len() {
+        return Err("Backup file count does not match its manifest.".to_string());
+    }
+    let expected_total = manifest.files.iter().try_fold(0u64, |total, file| {
+        total
+            .checked_add(file.size)
+            .ok_or_else(|| "Backup size overflowed.".to_string())
+    })?;
+    if expected_total != snapshot.total_bytes {
+        return Err("Backup size does not match its manifest.".to_string());
+    }
+    let (actual_directories, actual_files) = collect_backup_tree(data_root)?;
+    if actual_directories != manifest.directories {
+        return Err("Backup directory list does not match its manifest.".to_string());
+    }
+    let actual_paths = actual_files
+        .iter()
+        .map(|(_, relative)| relative.clone())
+        .collect::<Vec<_>>();
+    let expected_paths = manifest
+        .files
+        .iter()
+        .map(|file| file.path.clone())
+        .collect::<Vec<_>>();
+    if actual_paths != expected_paths {
+        return Err("Backup file list does not match its manifest.".to_string());
+    }
+    let mut seen = HashSet::new();
+    for (index, file) in manifest.files.iter().enumerate() {
+        if !seen.insert(&file.path) {
+            return Err(format!("Duplicate file in backup manifest: {}", file.path));
+        }
+        let path = manifest_target(data_root, &file.path)?;
+        let (size, sha256) = hash_file(&path)?;
+        if size != file.size || sha256 != file.sha256 {
+            return Err(format!("Backup file failed verification: {}", file.path));
+        }
+        report_progress(
+            progress,
+            stage,
+            index + 1,
+            manifest.files.len(),
+            &format!("校验文件 {}/{}", index + 1, manifest.files.len()),
+            false,
+            false,
+        );
+    }
+    Ok(())
+}
+
+fn load_and_verify_backup_snapshot(
+    snapshot_root: &Path,
+    progress: ProgressReporter<'_>,
+    stage: &str,
+) -> Result<(LocalBackupSnapshot, LocalBackupManifest), String> {
+    if fs::symlink_metadata(snapshot_root)
+        .map_err(|error| format!("Failed to inspect backup snapshot: {error}"))?
+        .file_type()
+        .is_symlink()
+    {
+        return Err("Backup snapshot cannot be a symbolic link.".to_string());
+    }
+    let snapshot: LocalBackupSnapshot = read_json(&snapshot_root.join("snapshot.json"))?;
+    let manifest: LocalBackupManifest = read_json(&snapshot_root.join("manifest.json"))?;
+    validate_backup_snapshot_id(&snapshot.id)?;
+    if snapshot_root.file_name().and_then(|value| value.to_str()) != Some(&snapshot.id) {
+        return Err("Backup snapshot folder does not match its id.".to_string());
+    }
+    verify_backup_data(
+        &snapshot_root.join("data"),
+        &snapshot,
+        &manifest,
+        progress,
+        stage,
+    )?;
+    Ok((snapshot, manifest))
+}
+
+fn copy_manifest_data(
+    source_root: &Path,
+    target_root: &Path,
+    manifest: &LocalBackupManifest,
+    progress: ProgressReporter<'_>,
+    stage: &str,
+) -> Result<(), String> {
+    fs::create_dir_all(target_root)
+        .map_err(|error| format!("Failed to create restore folder: {error}"))?;
+    for directory in &manifest.directories {
+        fs::create_dir_all(manifest_target(target_root, directory)?)
+            .map_err(|error| format!("Failed to create restore directory: {error}"))?;
+    }
+    for (index, file) in manifest.files.iter().enumerate() {
+        let source = manifest_target(source_root, &file.path)?;
+        let target = manifest_target(target_root, &file.path)?;
+        let (size, sha256) = copy_file_with_hash(&source, &target)?;
+        if size != file.size || sha256 != file.sha256 {
+            return Err(format!("Copied file failed verification: {}", file.path));
+        }
+        report_progress(
+            progress,
+            stage,
+            index + 1,
+            manifest.files.len(),
+            &format!("复制文件 {}/{}", index + 1, manifest.files.len()),
+            false,
+            false,
+        );
+    }
+    Ok(())
+}
+
+fn create_local_backup_snapshot(
+    library_root: &Path,
+    label: &str,
+    automatic: bool,
+    progress: ProgressReporter<'_>,
+) -> Result<LocalBackupSnapshot, String> {
+    let backup_root = ensure_local_backup_root(library_root)?;
+    let snapshots_root = backup_root.join("snapshots");
+    let (snapshot_id, created_at) = new_backup_snapshot_id()?;
+    let final_root = snapshots_root.join(&snapshot_id);
+    let staging_root = backup_root.join(format!(".staging-{snapshot_id}"));
+    if final_root.exists() || staging_root.exists() {
+        return Err("Backup snapshot id already exists.".to_string());
+    }
+    let result = (|| {
+        report_progress(
+            progress,
+            "扫描资料库",
+            0,
+            0,
+            "正在扫描资料库文件",
+            false,
+            false,
+        );
+        let (directories, files) = collect_backup_tree(library_root)?;
+        let data_root = staging_root.join("data");
+        fs::create_dir_all(&data_root)
+            .map_err(|error| format!("Failed to create backup staging folder: {error}"))?;
+        for directory in &directories {
+            fs::create_dir_all(manifest_target(&data_root, directory)?)
+                .map_err(|error| format!("Failed to create backup directory: {error}"))?;
+        }
+        let mut manifest_files = Vec::with_capacity(files.len());
+        let mut total_bytes = 0u64;
+        for (index, (source, relative)) in files.iter().enumerate() {
+            let target = manifest_target(&data_root, relative)?;
+            let (size, sha256) = copy_file_with_hash(source, &target)?;
+            total_bytes = total_bytes
+                .checked_add(size)
+                .ok_or_else(|| "Backup size overflowed.".to_string())?;
+            manifest_files.push(LocalBackupFile {
+                path: relative.clone(),
+                size,
+                sha256,
+            });
+            report_progress(
+                progress,
+                "复制资料库",
+                index + 1,
+                files.len(),
+                &format!("复制文件 {}/{}", index + 1, files.len()),
+                false,
+                false,
+            );
+        }
+        let snapshot = LocalBackupSnapshot {
+            schema_version: 1,
+            id: snapshot_id.clone(),
+            created_at,
+            label: clean_backup_label(label, automatic),
+            automatic,
+            file_count: manifest_files.len(),
+            total_bytes,
+        };
+        let manifest = LocalBackupManifest {
+            schema_version: 1,
+            snapshot_id: snapshot_id.clone(),
+            directories,
+            files: manifest_files,
+        };
+        write_json_synced(&staging_root.join("manifest.json"), &manifest)?;
+        write_json_synced(&staging_root.join("snapshot.json"), &snapshot)?;
+        verify_backup_data(
+            &data_root,
+            &snapshot,
+            &manifest,
+            progress,
+            "校验备份",
+        )?;
+        fs::rename(&staging_root, &final_root)
+            .map_err(|error| format!("Failed to finalize backup snapshot: {error}"))?;
+        Ok(snapshot)
+    })();
+    if result.is_err() && staging_root.exists() {
+        let _ = fs::remove_dir_all(&staging_root);
+    }
+    result
+}
+
+fn restore_work_path(
+    library_root: &Path,
+    token: &str,
+    kind: &str,
+) -> Result<PathBuf, String> {
+    let parent = library_root
+        .parent()
+        .ok_or_else(|| "Library path has no parent.".to_string())?;
+    let name = library_root
+        .file_name()
+        .and_then(|value| value.to_str())
+        .ok_or_else(|| "Library folder name is invalid.".to_string())?;
+    Ok(parent.join(format!(".{name}.apwiki-{kind}-{token}")))
+}
+
+fn validate_restore_work_path(
+    library_root: &Path,
+    work_path: &Path,
+    kind: &str,
+) -> Result<(), String> {
+    if work_path.parent() != library_root.parent() {
+        return Err("Restore work folder is outside the library parent.".to_string());
+    }
+    let library_name = library_root
+        .file_name()
+        .and_then(|value| value.to_str())
+        .ok_or_else(|| "Library folder name is invalid.".to_string())?;
+    let file_name = work_path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .ok_or_else(|| "Restore work folder name is invalid.".to_string())?;
+    let prefix = format!(".{library_name}.apwiki-{kind}-");
+    if !file_name.starts_with(&prefix) {
+        return Err("Restore work folder has an unexpected name.".to_string());
+    }
+    Ok(())
+}
+
+fn restore_local_backup_snapshot(
+    library_root: &Path,
+    snapshot_id: &str,
+    progress: ProgressReporter<'_>,
+) -> Result<LocalBackupRestoreResult, String> {
+    validate_backup_snapshot_id(snapshot_id)?;
+    let backup_root = ensure_local_backup_root(library_root)?;
+    let snapshot_root = backup_root.join("snapshots").join(snapshot_id);
+    if !snapshot_root.is_dir() || !snapshot_root.starts_with(backup_root.join("snapshots")) {
+        return Err(format!("Backup snapshot was not found: {snapshot_id}"));
+    }
+    let (restored_snapshot, manifest) = load_and_verify_backup_snapshot(
+        &snapshot_root,
+        progress,
+        "校验回退版本",
+    )?;
+    let safety_snapshot = create_local_backup_snapshot(
+        library_root,
+        &format!("回退到“{}”之前", restored_snapshot.label),
+        true,
+        progress,
+    )?;
+    let token = new_restore_token()?;
+    let staging_root = restore_work_path(library_root, &token, "restore")?;
+    let old_root = restore_work_path(library_root, &token, "rollback")?;
+    validate_restore_work_path(library_root, &staging_root, "restore")?;
+    validate_restore_work_path(library_root, &old_root, "rollback")?;
+    if staging_root.exists() || old_root.exists() {
+        return Err("Restore work folder already exists.".to_string());
+    }
+    let prepare_result = (|| {
+        copy_manifest_data(
+            &snapshot_root.join("data"),
+            &staging_root,
+            &manifest,
+            progress,
+            "准备回退数据",
+        )?;
+        verify_backup_data(
+            &staging_root,
+            &restored_snapshot,
+            &manifest,
+            progress,
+            "校验回退数据",
+        )
+    })();
+    if let Err(error) = prepare_result {
+        let _ = fs::remove_dir_all(&staging_root);
+        return Err(error);
+    }
+
+    let safety_root = backup_root
+        .join("snapshots")
+        .join(&safety_snapshot.id);
+    let (_, safety_manifest) = load_and_verify_backup_snapshot(
+        &safety_root,
+        progress,
+        "校验应急版本",
+    )?;
+    if let Err(error) = verify_backup_data(
+        library_root,
+        &safety_snapshot,
+        &safety_manifest,
+        progress,
+        "确认当前资料未变化",
+    ) {
+        let _ = fs::remove_dir_all(&staging_root);
+        return Err(format!(
+            "Library changed while restore was being prepared; restore was cancelled: {error}"
+        ));
+    }
+
+    let journal_path = backup_root.join("restore-journal.json");
+    if journal_path.exists() {
+        let _ = fs::remove_dir_all(&staging_root);
+        return Err("Another restore operation requires recovery first.".to_string());
+    }
+    let mut journal = LocalBackupRestoreJournal {
+        schema_version: 1,
+        library_path: library_root.to_string_lossy().to_string(),
+        snapshot_id: restored_snapshot.id.clone(),
+        safety_snapshot_id: safety_snapshot.id.clone(),
+        staging_path: staging_root.to_string_lossy().to_string(),
+        old_path: old_root.to_string_lossy().to_string(),
+        state: "prepared".to_string(),
+    };
+    write_json_synced(&journal_path, &journal)?;
+
+    if let Err(error) = fs::rename(library_root, &old_root) {
+        let _ = fs::remove_dir_all(&staging_root);
+        let _ = fs::remove_file(&journal_path);
+        return Err(format!("Failed to move current library before restore: {error}"));
+    }
+    journal.state = "old-moved".to_string();
+    if let Err(error) = write_json_synced(&journal_path, &journal) {
+        let recovery = recover_local_backup_restore(library_root, &backup_root);
+        return Err(format!(
+            "Failed to record restore state: {error}. Recovery: {}",
+            recovery
+                .map(|_| "completed".to_string())
+                .unwrap_or_else(|failure| failure)
+        ));
+    }
+    if let Err(error) = fs::rename(&staging_root, library_root) {
+        let recovery = recover_local_backup_restore(library_root, &backup_root);
+        return Err(format!(
+            "Failed to activate restored library: {error}. Recovery: {}",
+            recovery
+                .map(|_| "completed".to_string())
+                .unwrap_or_else(|failure| failure)
+        ));
+    }
+    journal.state = "new-active".to_string();
+    if let Err(error) = write_json_synced(&journal_path, &journal) {
+        let recovery = recover_local_backup_restore(library_root, &backup_root);
+        return Err(format!(
+            "Failed to record activated restore: {error}. Recovery: {}",
+            recovery
+                .map(|_| "completed".to_string())
+                .unwrap_or_else(|failure| failure)
+        ));
+    }
+    if let Err(error) = verify_backup_data(
+        library_root,
+        &restored_snapshot,
+        &manifest,
+        progress,
+        "验证已恢复资料库",
+    ) {
+        let recovery = recover_local_backup_restore(library_root, &backup_root);
+        return Err(format!(
+            "Restored library failed verification: {error}. Recovery: {}",
+            recovery
+                .map(|_| "completed".to_string())
+                .unwrap_or_else(|failure| failure)
+        ));
+    }
+
+    let mut cleanup_warnings = Vec::new();
+    if old_root.exists() {
+        if let Err(error) = fs::remove_dir_all(&old_root) {
+            cleanup_warnings.push(format!("旧资料目录已保留在 {:?}：{error}", old_root));
+        }
+    }
+    if let Err(error) = fs::remove_file(&journal_path) {
+        cleanup_warnings.push(format!("恢复日志将在下次启动时继续清理：{error}"));
+    }
+    let cleanup_warning = (!cleanup_warnings.is_empty()).then(|| cleanup_warnings.join("；"));
+    Ok(LocalBackupRestoreResult {
+        restored_snapshot,
+        safety_snapshot,
+        cleanup_warning,
+    })
+}
+
+fn recover_interrupted_local_backup_restore(library_dir: &str) -> Result<(), String> {
+    if library_dir.trim().is_empty() {
+        return Ok(());
+    }
+    let library_root = absolute_library_path(library_dir)?;
+    let backup_root = local_backup_root_path(&library_root)?;
+    if !backup_root.join("restore-journal.json").exists() {
+        return Ok(());
+    }
+    if backup_root.exists() {
+        validate_local_backup_marker(&backup_root, &library_root)?;
+    }
+    recover_local_backup_restore(&library_root, &backup_root)
+}
+
+fn recover_local_backup_restore(library_root: &Path, backup_root: &Path) -> Result<(), String> {
+    let journal_path = backup_root.join("restore-journal.json");
+    if !journal_path.is_file() {
+        return Ok(());
+    }
+    let journal: LocalBackupRestoreJournal = read_json(&journal_path)?;
+    if journal.schema_version != 1
+        || path_key(Path::new(&journal.library_path)) != path_key(library_root)
+    {
+        return Err("Restore journal does not belong to this library.".to_string());
+    }
+    validate_backup_snapshot_id(&journal.snapshot_id)?;
+    validate_backup_snapshot_id(&journal.safety_snapshot_id)?;
+    let staging_root = PathBuf::from(&journal.staging_path);
+    let old_root = PathBuf::from(&journal.old_path);
+    validate_restore_work_path(library_root, &staging_root, "restore")?;
+    validate_restore_work_path(library_root, &old_root, "rollback")?;
+    for work_path in [&staging_root, &old_root] {
+        if work_path.exists()
+            && fs::symlink_metadata(work_path)
+                .map_err(|error| format!("Failed to inspect restore work folder: {error}"))?
+                .file_type()
+                .is_symlink()
+        {
+            return Err("Restore work folder cannot be a symbolic link.".to_string());
+        }
+    }
+    let snapshot_root = backup_root
+        .join("snapshots")
+        .join(&journal.snapshot_id);
+    let live_matches_target = if library_root.is_dir() && snapshot_root.is_dir() {
+        load_and_verify_backup_snapshot(&snapshot_root, None, "恢复校验")
+            .and_then(|(snapshot, manifest)| {
+                verify_backup_data(library_root, &snapshot, &manifest, None, "恢复校验")
+            })
+            .is_ok()
+    } else {
+        false
+    };
+
+    if live_matches_target {
+        if old_root.exists() {
+            let _ = fs::remove_dir_all(&old_root);
+        }
+        if staging_root.exists() {
+            let _ = fs::remove_dir_all(&staging_root);
+        }
+        let _ = fs::remove_file(&journal_path);
+        return Ok(());
+    }
+
+    if old_root.is_dir() {
+        if library_root.exists() {
+            let failed_root = restore_work_path(library_root, &new_restore_token()?, "failed")?;
+            validate_restore_work_path(library_root, &failed_root, "failed")?;
+            fs::rename(library_root, &failed_root)
+                .map_err(|error| format!("Failed to isolate incomplete restore: {error}"))?;
+            if let Err(error) = fs::rename(&old_root, library_root) {
+                let _ = fs::rename(&failed_root, library_root);
+                return Err(format!("Failed to restore original library: {error}"));
+            }
+            let _ = fs::remove_dir_all(&failed_root);
+        } else {
+            fs::rename(&old_root, library_root)
+                .map_err(|error| format!("Failed to restore original library: {error}"))?;
+        }
+        if staging_root.exists() {
+            let _ = fs::remove_dir_all(&staging_root);
+        }
+        fs::remove_file(&journal_path)
+            .map_err(|error| format!("Failed to remove restore journal: {error}"))?;
+        return Ok(());
+    }
+
+    if journal.state == "prepared" && library_root.is_dir() {
+        if staging_root.exists() {
+            fs::remove_dir_all(&staging_root)
+                .map_err(|error| format!("Failed to clean restore staging: {error}"))?;
+        }
+        fs::remove_file(&journal_path)
+            .map_err(|error| format!("Failed to remove restore journal: {error}"))?;
+        return Ok(());
+    }
+
+    Err(format!(
+        "Restore requires manual recovery. Safety snapshot: {}",
+        journal.safety_snapshot_id
+    ))
 }
 
 fn resolve_library_asset(root: &Path, asset_path: &str) -> Result<PathBuf, String> {
@@ -2185,5 +3223,147 @@ mod tests {
         assert_eq!(serialized["advancedFilterStates"]["tile"]["sortKey"], "id");
 
         fs::remove_dir_all(root).expect("navigation test library should be cleaned");
+    }
+
+    #[test]
+    fn local_backups_restore_exactly_and_recover_interrupted_swaps() {
+        let root = std::env::temp_dir().join(format!(
+            "apwiki-local-backup-test-{}",
+            std::process::id()
+        ));
+        let backup_root = root
+            .parent()
+            .expect("backup test root should have a parent")
+            .join(format!(
+                "{}.apwiki-backups",
+                root.file_name().unwrap().to_string_lossy()
+            ));
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&backup_root);
+        fs::create_dir_all(root.join("entries").join("tile").join("entry-1"))
+            .expect("entry folder should be created");
+        fs::create_dir_all(root.join("assets")).expect("asset folder should be created");
+        fs::create_dir_all(root.join("empty-folder")).expect("empty folder should be created");
+        write_json(
+            &root.join(".apwiki-library.json"),
+            &json!({ "initialized": true }),
+        )
+        .expect("library marker should be saved");
+        fs::write(
+            root.join("entries").join("tile").join("entry-1").join("entry.json"),
+            "original entry",
+        )
+        .expect("entry should be saved");
+        fs::write(root.join("assets").join("tile.bin"), [0u8, 1, 2, 3])
+            .expect("asset should be saved");
+
+        let canonical_root = existing_library_root(&root.to_string_lossy())
+            .expect("test library should resolve");
+        let snapshot = create_local_backup_snapshot(
+            &canonical_root,
+            "初始安全版本",
+            false,
+            None,
+        )
+        .expect("backup should be created and verified");
+
+        fs::write(
+            root.join("entries").join("tile").join("entry-1").join("entry.json"),
+            "changed entry",
+        )
+        .expect("entry should change");
+        fs::remove_file(root.join("assets").join("tile.bin"))
+            .expect("asset should be removed");
+        fs::write(root.join("new-file.txt"), "new data")
+            .expect("new file should be created");
+
+        let restored = restore_local_backup_snapshot(&canonical_root, &snapshot.id, None)
+            .expect("verified backup should restore");
+        assert_eq!(restored.restored_snapshot.id, snapshot.id);
+        assert!(restored.safety_snapshot.automatic);
+        assert_eq!(
+            fs::read_to_string(
+                root.join("entries").join("tile").join("entry-1").join("entry.json")
+            )
+            .expect("restored entry should be readable"),
+            "original entry"
+        );
+        assert_eq!(
+            fs::read(root.join("assets").join("tile.bin"))
+                .expect("restored asset should be readable"),
+            [0u8, 1, 2, 3]
+        );
+        assert!(!root.join("new-file.txt").exists());
+        assert!(root.join("empty-folder").is_dir());
+        assert_eq!(
+            fs::read_to_string(
+                backup_root
+                    .join("snapshots")
+                    .join(&restored.safety_snapshot.id)
+                    .join("data")
+                    .join("new-file.txt")
+            )
+            .expect("safety snapshot should retain pre-restore data"),
+            "new data"
+        );
+        assert_eq!(
+            list_local_backup_state(&canonical_root)
+                .expect("backup history should load")
+                .snapshots
+                .len(),
+            2
+        );
+
+        fs::write(
+            backup_root
+                .join("snapshots")
+                .join(&snapshot.id)
+                .join("data")
+                .join("assets")
+                .join("tile.bin"),
+            [9u8, 9, 9],
+        )
+        .expect("backup should be corrupted for verification test");
+        fs::write(root.join("sentinel.txt"), "keep current")
+            .expect("sentinel should be created");
+        assert!(restore_local_backup_snapshot(&canonical_root, &snapshot.id, None).is_err());
+        assert_eq!(
+            fs::read_to_string(root.join("sentinel.txt"))
+                .expect("failed restore must preserve current library"),
+            "keep current"
+        );
+
+        let old_root = restore_work_path(&canonical_root, "test-crash", "rollback")
+            .expect("rollback work path should resolve");
+        let staging_root = restore_work_path(&canonical_root, "test-crash", "restore")
+            .expect("restore work path should resolve");
+        fs::create_dir_all(&staging_root).expect("restore staging should be created");
+        fs::rename(&canonical_root, &old_root).expect("test should simulate moved library");
+        write_json_synced(
+            &backup_root.join("restore-journal.json"),
+            &LocalBackupRestoreJournal {
+                schema_version: 1,
+                library_path: canonical_root.to_string_lossy().to_string(),
+                snapshot_id: snapshot.id,
+                safety_snapshot_id: restored.safety_snapshot.id,
+                staging_path: staging_root.to_string_lossy().to_string(),
+                old_path: old_root.to_string_lossy().to_string(),
+                state: "old-moved".to_string(),
+            },
+        )
+        .expect("restore journal should be saved");
+        recover_interrupted_local_backup_restore(&root.to_string_lossy())
+            .expect("interrupted restore should recover original library");
+        assert_eq!(
+            fs::read_to_string(root.join("sentinel.txt"))
+                .expect("recovered library should keep original data"),
+            "keep current"
+        );
+        assert!(!old_root.exists());
+        assert!(!staging_root.exists());
+        assert!(!backup_root.join("restore-journal.json").exists());
+
+        fs::remove_dir_all(root).expect("backup test library should be cleaned");
+        fs::remove_dir_all(backup_root).expect("backup test snapshots should be cleaned");
     }
 }

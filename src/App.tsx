@@ -18,6 +18,7 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  ArchiveRestore,
   Box,
   BookOpen,
   Boxes,
@@ -29,6 +30,7 @@ import {
   Code2,
   Copy,
   Database,
+  DatabaseBackup,
   Download,
   Filter,
   FilePlus2,
@@ -57,6 +59,7 @@ import {
   Save,
   Search,
   Settings,
+  ShieldCheck,
   Sparkles,
   StepBack,
   StepForward,
@@ -76,6 +79,7 @@ import {
   acceptSourceUpdateBaseline,
   clearLibraryAssetCache,
   configureLibraryAccess,
+  createLocalBackup,
   deleteEntry,
   deleteTemplate,
   exportEntryMarkdown,
@@ -86,10 +90,12 @@ import {
   loadLibraryAsset,
   loadTemplateIcon,
   loadLibraryWithProgress,
+  listLocalBackups,
   loadSourceUpdateConfig,
   loadSourceUpdateRuns,
   loginRemote,
   registerRemote,
+  restoreLocalBackup,
   saveExportFile,
   saveEntry,
   saveNavigationLinks,
@@ -194,6 +200,8 @@ import type {
   KnowledgeEntry,
   KnowledgeTemplate,
   KnowledgeTemplateTranslation,
+  LocalBackupSnapshot,
+  LocalBackupState,
   NavigationLinkRule,
   NavigationLinksFile,
   ParameterRow,
@@ -219,6 +227,12 @@ type TemplateDesignerTab = "fields" | "options" | "groups";
 type Status = { tone: "ok" | "warn"; text: string } | undefined;
 type UnsavedChoice = "cancel" | "save" | "discard";
 type UnsavedScope = "entry" | "template";
+type DeleteConfirmation = {
+  kind: "entry" | "template";
+  name: string;
+  relatedCount?: number;
+  unsaved?: boolean;
+};
 type LanguageEmptyMap = Partial<Record<LanguageCode, boolean>>;
 type ProgressTaskMap = Record<string, ProgressTask>;
 type AdvancedFiltersSetter = Dispatch<SetStateAction<AdvancedEntryFilterState>>;
@@ -566,6 +580,17 @@ function cloneTemplate(template: KnowledgeTemplate) {
 
 function nowIso() {
   return new Date().toISOString();
+}
+
+function formatBytes(value: number) {
+  if (!Number.isFinite(value) || value <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  const index = Math.min(
+    units.length - 1,
+    Math.floor(Math.log(value) / Math.log(1024)),
+  );
+  const amount = value / 1024 ** index;
+  return `${amount >= 10 || index === 0 ? amount.toFixed(0) : amount.toFixed(1)} ${units[index]}`;
 }
 
 function makeId(prefix: string) {
@@ -1601,12 +1626,24 @@ export default function App() {
   const unsavedPromptResolver = useRef<
     ((choice: UnsavedChoice) => void) | undefined
   >(undefined);
+  const [deleteConfirmation, setDeleteConfirmation] =
+    useState<DeleteConfirmation>();
+  const deleteConfirmationResolver = useRef<
+    ((confirmed: boolean) => void) | undefined
+  >(undefined);
   const [status, setStatus] = useState<Status>();
   const [loading, setLoading] = useState(true);
   const [loadingProgress, setLoadingProgress] = useState<ProgressTask>();
   const [progressTasks, setProgressTasks] = useState<ProgressTaskMap>({});
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("library");
+  const [localBackupsOpen, setLocalBackupsOpen] = useState(false);
+  const [localBackupsLoading, setLocalBackupsLoading] = useState(false);
+  const [localBackupBusy, setLocalBackupBusy] = useState(false);
+  const [localBackupState, setLocalBackupState] = useState<LocalBackupState>({
+    backupRoot: "",
+    snapshots: [],
+  });
   const [navigationLinksOpen, setNavigationLinksOpen] = useState(false);
   const [navigationLinks, setNavigationLinks] =
     useState<NavigationLinksFile>(() => emptyNavigationLinks());
@@ -2304,6 +2341,71 @@ export default function App() {
     }
   }
 
+  async function refreshLocalBackups(dir = libraryDir) {
+    if (!dir || libraryMode !== "local") {
+      setLocalBackupState({ backupRoot: "", snapshots: [] });
+      return false;
+    }
+    setLocalBackupsLoading(true);
+    try {
+      setLocalBackupState(await listLocalBackups(dir));
+      return true;
+    } catch (error) {
+      setStatus({ tone: "warn", text: `读取本地备份失败：${String(error)}` });
+      return false;
+    } finally {
+      setLocalBackupsLoading(false);
+    }
+  }
+
+  async function handleCreateLocalBackup(label: string) {
+    if (!libraryDir || libraryMode !== "local") return false;
+    setLocalBackupBusy(true);
+    try {
+      const snapshot = await createLocalBackup(
+        libraryDir,
+        label,
+        updateProgressTask,
+      );
+      setLocalBackupState(await listLocalBackups(libraryDir));
+      setStatus({ tone: "ok", text: `本地版本已保存：${snapshot.label}` });
+      return true;
+    } catch (error) {
+      setStatus({ tone: "warn", text: `保存本地版本失败：${String(error)}` });
+      return false;
+    } finally {
+      setLocalBackupBusy(false);
+    }
+  }
+
+  async function handleRestoreLocalBackup(snapshot: LocalBackupSnapshot) {
+    if (!libraryDir || libraryMode !== "local") return false;
+    setLocalBackupBusy(true);
+    try {
+      const result = await restoreLocalBackup(
+        libraryDir,
+        snapshot.id,
+        updateProgressTask,
+      );
+      clearLibraryAssetCache(libraryDir);
+      await refreshLibrary(libraryDir);
+      await refreshSourceUpdates(libraryDir);
+      setLocalBackupState(await listLocalBackups(libraryDir));
+      setStatus({
+        tone: result.cleanupWarning ? "warn" : "ok",
+        text: result.cleanupWarning
+          ? `已回退到“${result.restoredSnapshot.label}”。${result.cleanupWarning}`
+          : `已回退到“${result.restoredSnapshot.label}”，并保存了回退前应急版本。`,
+      });
+      return true;
+    } catch (error) {
+      setStatus({ tone: "warn", text: `回退失败，当前资料库未替换：${String(error)}` });
+      return false;
+    } finally {
+      setLocalBackupBusy(false);
+    }
+  }
+
   function replaceSourceUpdateRun(run: SourceUpdateRun) {
     setSourceUpdateRuns((current) =>
       [run, ...current.filter((item) => item.id !== run.id)].sort((left, right) =>
@@ -2339,6 +2441,19 @@ export default function App() {
     entry?: KnowledgeEntry,
   ) {
     if (!libraryDir) return;
+    const sourceProposal = sourceUpdateRuns
+      .find((run) => run.id === runId)
+      ?.proposals.find((proposal) => proposal.id === proposalId);
+    if (
+      action === "apply" &&
+      sourceProposal?.changeType === "removed" &&
+      !(await askDeleteConfirmation({
+        kind: "entry",
+        name: sourceProposal.currentEntry?.title || sourceProposal.title,
+      }))
+    ) {
+      return;
+    }
     let nextEntry = entry;
     if (action === "apply") {
       const updatedBy = requireEditorName();
@@ -2467,6 +2582,19 @@ export default function App() {
     unsavedPromptResolver.current?.(choice);
     unsavedPromptResolver.current = undefined;
     setUnsavedPrompt(undefined);
+  }
+
+  function askDeleteConfirmation(prompt: DeleteConfirmation) {
+    setDeleteConfirmation(prompt);
+    return new Promise<boolean>((resolve) => {
+      deleteConfirmationResolver.current = resolve;
+    });
+  }
+
+  function resolveDeleteConfirmation(confirmed: boolean) {
+    deleteConfirmationResolver.current?.(confirmed);
+    deleteConfirmationResolver.current = undefined;
+    setDeleteConfirmation(undefined);
   }
 
   function markEntryDirty(entryId: string) {
@@ -2942,7 +3070,10 @@ export default function App() {
 
   async function handleDeleteEntry() {
     if (!libraryDir || !selectedEntry) return;
-    if (!window.confirm("删除这条知识？")) return;
+    const name = selectedTemplate
+      ? entryTitle(selectedTemplate, selectedEntry)
+      : selectedEntry.title;
+    if (!(await askDeleteConfirmation({ kind: "entry", name }))) return;
     await deleteEntry(libraryDir, selectedEntry.templateId, selectedEntry.id);
     setEntries((current) =>
       current.filter((entry) => entry.id !== selectedEntry.id),
@@ -3270,6 +3401,15 @@ export default function App() {
     if (!libraryDir || !draftTemplate) return;
     const existing = templates.find((template) => template.id === draftTemplate.id);
     if (!existing) {
+      if (
+        !(await askDeleteConfirmation({
+          kind: "template",
+          name: draftTemplate.name,
+          unsaved: true,
+        }))
+      ) {
+        return;
+      }
       setDraftTemplate(selectedTemplate ? cloneTemplate(selectedTemplate) : undefined);
       setTemplateEditorOpen(false);
       setTemplateDirty(false);
@@ -3279,10 +3419,15 @@ export default function App() {
     const relatedCount = entries.filter(
       (entry) => entry.templateId === existing.id,
     ).length;
-    const message = relatedCount
-      ? `删除这个知识类型？同时会删除 ${relatedCount} 条知识内容。`
-      : "删除这个知识类型？";
-    if (!window.confirm(message)) return;
+    if (
+      !(await askDeleteConfirmation({
+        kind: "template",
+        name: existing.name,
+        relatedCount,
+      }))
+    ) {
+      return;
+    }
     await deleteTemplate(libraryDir, existing.id);
     const nextTemplates = templates.filter(
       (template) => template.id !== existing.id,
@@ -3404,6 +3549,20 @@ export default function App() {
         <div />
 
         <div className="topbar-right">
+          <button
+            className="topbar-local-backups"
+            disabled={libraryMode !== "local" || !libraryDir}
+            onClick={() =>
+              void guardActiveUnsaved(async () => {
+                setLocalBackupsOpen(true);
+                await refreshLocalBackups();
+              })
+            }
+            title="本地备份"
+          >
+            <DatabaseBackup size={18} />
+            备份
+          </button>
           <button
             className="topbar-navigation-links"
             disabled={libraryMode !== "local" || !libraryDir}
@@ -3873,6 +4032,15 @@ export default function App() {
         onSave={(next) => handleSaveNavigationLinks(next)}
         onStatus={setStatus}
       />
+      <LocalBackupDialog
+        backupState={localBackupState}
+        busy={localBackupBusy}
+        loading={localBackupsLoading}
+        onClose={() => setLocalBackupsOpen(false)}
+        onCreate={handleCreateLocalBackup}
+        onRestore={handleRestoreLocalBackup}
+        open={localBackupsOpen}
+      />
       <SourceUpdateDialog
         config={sourceUpdateConfig}
         fallbackLanguage={fallbackLanguage}
@@ -3918,6 +4086,12 @@ export default function App() {
         open={Boolean(unsavedPrompt)}
         scope={unsavedPrompt?.scope}
         onChoose={resolveUnsavedPrompt}
+      />
+      <DeleteConfirmationDialog
+        confirmation={deleteConfirmation}
+        onCancel={() => resolveDeleteConfirmation(false)}
+        onConfirm={() => resolveDeleteConfirmation(true)}
+        open={Boolean(deleteConfirmation)}
       />
     </main>
   );
@@ -5300,6 +5474,63 @@ function UnsavedChangesDialog({
   );
 }
 
+function DeleteConfirmationDialog({
+  confirmation,
+  onCancel,
+  onConfirm,
+  open,
+}: {
+  confirmation?: DeleteConfirmation;
+  onCancel: () => void;
+  onConfirm: () => void;
+  open: boolean;
+}) {
+  if (!open || !confirmation) return null;
+  const isTemplate = confirmation.kind === "template";
+  const title = confirmation.unsaved
+    ? "放弃未保存的知识类型"
+    : isTemplate
+      ? "删除知识类型"
+      : "删除条目";
+  const warning = confirmation.unsaved
+    ? "这个知识类型还没有保存，放弃后当前编辑内容会丢失。"
+    : isTemplate && confirmation.relatedCount
+      ? `同时会永久删除该类型下的 ${confirmation.relatedCount} 个条目。`
+      : "删除后无法恢复。";
+  return (
+    <div className="delete-confirm-overlay">
+      <section
+        aria-label={title}
+        aria-modal="true"
+        className="delete-confirm-dialog"
+        role="alertdialog"
+      >
+        <div className="delete-confirm-heading">
+          <AlertCircle size={20} />
+          <div>
+            <span>{isTemplate ? "知识类型" : "知识条目"}</span>
+            <strong>{title}</strong>
+          </div>
+        </div>
+        <p>
+          确定要删除“<strong>{confirmation.name}</strong>”吗？
+        </p>
+        <small>{warning}</small>
+        <div className="delete-confirm-actions">
+          <button onClick={onCancel}>
+            <X size={16} />
+            取消
+          </button>
+          <button className="delete-confirm-primary" onClick={onConfirm}>
+            <Trash2 size={16} />
+            {confirmation.unsaved ? "放弃" : "确认删除"}
+          </button>
+        </div>
+      </section>
+    </div>
+  );
+}
+
 function TemplateEditorDialog({
   draftTemplate,
   emptyLanguages,
@@ -5378,6 +5609,165 @@ function TemplateEditorDialog({
         />
       </section>
     </div>
+  );
+}
+
+function LocalBackupDialog({
+  backupState,
+  busy,
+  loading,
+  onClose,
+  onCreate,
+  onRestore,
+  open,
+}: {
+  backupState: LocalBackupState;
+  busy: boolean;
+  loading: boolean;
+  onClose: () => void;
+  onCreate: (label: string) => Promise<boolean>;
+  onRestore: (snapshot: LocalBackupSnapshot) => Promise<boolean>;
+  open: boolean;
+}) {
+  const [label, setLabel] = useState("");
+  const [restoreCandidate, setRestoreCandidate] =
+    useState<LocalBackupSnapshot>();
+
+  useEffect(() => {
+    if (!open) setRestoreCandidate(undefined);
+  }, [open]);
+
+  if (!open) return null;
+
+  async function saveCurrentVersion() {
+    if (await onCreate(label)) setLabel("");
+  }
+
+  async function confirmRestore() {
+    if (!restoreCandidate) return;
+    if (await onRestore(restoreCandidate)) setRestoreCandidate(undefined);
+  }
+
+  return (
+    <>
+      <div className="local-backup-overlay">
+        <section
+          aria-label="本地备份"
+          aria-modal="true"
+          className="local-backup-dialog"
+          role="dialog"
+        >
+          <header className="local-backup-header">
+            <div>
+              <span>本地资料库</span>
+              <strong>备份版本线</strong>
+            </div>
+            <button
+              className="icon-button neutral"
+              disabled={busy}
+              onClick={onClose}
+              title="关闭"
+            >
+              <X size={18} />
+            </button>
+          </header>
+
+          <div className="local-backup-create">
+            <label>
+              <span>版本说明</span>
+              <input
+                disabled={busy}
+                maxLength={120}
+                placeholder="例如：补全瓦片说明"
+                value={label}
+                onChange={(event) => setLabel(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !busy) void saveCurrentVersion();
+                }}
+              />
+            </label>
+            <button
+              className="local-backup-primary"
+              disabled={busy || loading}
+              onClick={() => void saveCurrentVersion()}
+            >
+              <DatabaseBackup size={17} />
+              {busy ? "处理中" : "保存并推送"}
+            </button>
+          </div>
+
+          <div className="local-backup-location" title={backupState.backupRoot}>
+            <ShieldCheck size={15} />
+            <span>{backupState.backupRoot || "备份目录将在首次保存时创建"}</span>
+          </div>
+
+          <div className="local-backup-timeline">
+            {loading ? (
+              <div className="local-backup-empty">正在读取本地版本...</div>
+            ) : backupState.snapshots.length === 0 ? (
+              <div className="local-backup-empty">还没有本地版本。</div>
+            ) : (
+              backupState.snapshots.map((snapshot) => (
+                <div className="local-backup-row" key={snapshot.id}>
+                  <span className="local-backup-node" aria-hidden="true" />
+                  <div className="local-backup-row-main">
+                    <div>
+                      <strong>{snapshot.label}</strong>
+                      {snapshot.automatic && <em>应急</em>}
+                    </div>
+                    <span>{formatDate(new Date(snapshot.createdAt).toISOString())}</span>
+                    <small>
+                      {snapshot.fileCount.toLocaleString("zh-CN")} 个文件 · {formatBytes(snapshot.totalBytes)}
+                    </small>
+                  </div>
+                  <button
+                    disabled={busy}
+                    onClick={() => setRestoreCandidate(snapshot)}
+                  >
+                    <ArchiveRestore size={16} />
+                    回退
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+        </section>
+      </div>
+
+      {restoreCandidate && (
+        <div className="local-backup-confirm-overlay">
+          <section
+            aria-label="确认回退本地版本"
+            aria-modal="true"
+            className="local-backup-confirm"
+            role="alertdialog"
+          >
+            <div className="local-backup-confirm-heading">
+              <ArchiveRestore size={21} />
+              <div>
+                <span>本地回退</span>
+                <strong>回退到“{restoreCandidate.label}”</strong>
+              </div>
+            </div>
+            <p>当前资料库会先保存为应急版本，目标版本校验通过后才会替换当前目录。</p>
+            <div className="local-backup-confirm-actions">
+              <button disabled={busy} onClick={() => setRestoreCandidate(undefined)}>
+                <X size={16} />
+                取消
+              </button>
+              <button
+                className="local-backup-restore"
+                disabled={busy}
+                onClick={() => void confirmRestore()}
+              >
+                <ArchiveRestore size={16} />
+                {busy ? "正在回退" : "确认回退"}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -6255,10 +6645,6 @@ function SourceUpdateDialog({
                         (selectedProposal.changeType !== "removed" && !draftEntry)
                       }
                       onClick={() => {
-                        if (
-                          selectedProposal.changeType === "removed" &&
-                          !window.confirm("确认删除这个本地 Wiki 条目？")
-                        ) return;
                         void runAction(() =>
                           onResolve(
                             selectedRow.run.id,

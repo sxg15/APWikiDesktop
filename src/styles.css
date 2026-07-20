@@ -249,6 +249,7 @@ textarea {
 }
 
 .topbar-actions button,
+.topbar-local-backups,
 .topbar-navigation-links,
 .topbar-source-updates,
 .topbar-settings,
@@ -266,6 +267,10 @@ textarea {
 
 .topbar-settings {
   min-width: 78px;
+}
+
+.topbar-local-backups {
+  min-width: 82px;
 }
 
 .topbar-navigation-links {
@@ -1496,6 +1501,93 @@ textarea {
   justify-content: center;
   padding: 0 12px;
   white-space: nowrap;
+}
+
+.delete-confirm-overlay {
+  position: fixed;
+  z-index: 1300;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(24, 38, 42, 0.34);
+  backdrop-filter: blur(6px);
+}
+
+.delete-confirm-dialog {
+  display: grid;
+  width: min(460px, calc(100vw - 48px));
+  gap: 14px;
+  padding: 20px;
+  border: 1px solid rgba(179, 71, 71, 0.32);
+  border-radius: var(--radius);
+  background: var(--panel);
+  box-shadow: 0 24px 64px rgba(15, 34, 40, 0.24);
+}
+
+.delete-confirm-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--danger);
+}
+
+.delete-confirm-heading span,
+.delete-confirm-heading strong {
+  display: block;
+}
+
+.delete-confirm-heading span {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.delete-confirm-heading strong {
+  margin-top: 3px;
+  color: var(--text);
+  font-size: 19px;
+}
+
+.delete-confirm-dialog p {
+  margin: 0;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.delete-confirm-dialog small {
+  padding: 9px 10px;
+  color: var(--danger);
+  border-left: 3px solid rgba(179, 71, 71, 0.45);
+  background: rgba(179, 71, 71, 0.07);
+  line-height: 1.55;
+}
+
+.delete-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.delete-confirm-actions button {
+  display: inline-flex;
+  height: 36px;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 0 12px;
+}
+
+.delete-confirm-primary {
+  color: #fff;
+  border-color: var(--danger);
+  background: var(--danger);
+}
+
+.delete-confirm-primary:hover {
+  border-color: #943636;
+  background: #943636;
 }
 
 .export-dialog-overlay {
@@ -3039,6 +3131,7 @@ textarea {
   box-shadow: 0 24px 64px rgba(15, 34, 40, 0.2);
 }
 
+.local-backup-overlay,
 .navigation-links-overlay,
 .source-update-overlay {
   position: fixed;
@@ -3049,6 +3142,284 @@ textarea {
   padding: 20px;
   background: rgba(24, 38, 42, 0.3);
   backdrop-filter: blur(6px);
+}
+
+.local-backup-dialog {
+  display: grid;
+  width: min(760px, calc(100vw - 48px));
+  height: min(680px, calc(100vh - 48px));
+  grid-template-rows: auto auto auto minmax(0, 1fr);
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--panel);
+  box-shadow: 0 24px 64px rgba(15, 34, 40, 0.22);
+}
+
+.local-backup-header {
+  display: flex;
+  min-height: 64px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--line);
+}
+
+.local-backup-header span,
+.local-backup-header strong {
+  display: block;
+}
+
+.local-backup-header span {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.local-backup-header strong {
+  margin-top: 3px;
+  font-size: 18px;
+}
+
+.local-backup-create {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 10px;
+  padding: 16px 18px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel-soft);
+}
+
+.local-backup-create label {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+}
+
+.local-backup-create label span {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.local-backup-create input {
+  height: 38px;
+  padding: 0 10px;
+}
+
+.local-backup-create button,
+.local-backup-row button,
+.local-backup-confirm-actions button {
+  display: inline-flex;
+  height: 38px;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 0 12px;
+  white-space: nowrap;
+}
+
+.local-backup-primary {
+  color: #fff;
+  border-color: #2f6f4e;
+  background: #2f6f4e;
+}
+
+.local-backup-primary:hover:not(:disabled) {
+  border-color: #24583e;
+  background: #24583e;
+}
+
+.local-backup-location {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 18px;
+  color: #2f6f4e;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+
+.local-backup-location span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.local-backup-timeline {
+  position: relative;
+  min-height: 0;
+  padding: 8px 18px 18px;
+  overflow-y: auto;
+}
+
+.local-backup-row {
+  position: relative;
+  display: grid;
+  min-height: 78px;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.local-backup-row::before {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 8px;
+  width: 1px;
+  background: var(--line-strong);
+  content: "";
+}
+
+.local-backup-row:first-child::before {
+  top: 50%;
+}
+
+.local-backup-row:last-child::before {
+  bottom: 50%;
+}
+
+.local-backup-node {
+  z-index: 1;
+  width: 9px;
+  height: 9px;
+  justify-self: center;
+  border: 2px solid #2f6f4e;
+  border-radius: 50%;
+  background: var(--panel);
+}
+
+.local-backup-row-main {
+  min-width: 0;
+}
+
+.local-backup-row-main > div {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 7px;
+}
+
+.local-backup-row-main strong,
+.local-backup-row-main span,
+.local-backup-row-main small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.local-backup-row-main strong {
+  font-size: 14px;
+}
+
+.local-backup-row-main em {
+  flex: 0 0 auto;
+  padding: 2px 6px;
+  color: #2f6f4e;
+  border: 1px solid rgba(47, 111, 78, 0.25);
+  border-radius: 8px;
+  background: rgba(47, 111, 78, 0.08);
+  font-size: 10px;
+  font-style: normal;
+  font-weight: 800;
+}
+
+.local-backup-row-main span,
+.local-backup-row-main small {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.local-backup-row button {
+  height: 34px;
+}
+
+.local-backup-empty {
+  display: grid;
+  min-height: 180px;
+  place-items: center;
+  color: var(--muted);
+  text-align: center;
+}
+
+.local-backup-confirm-overlay {
+  position: fixed;
+  z-index: 1400;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(24, 38, 42, 0.36);
+  backdrop-filter: blur(7px);
+}
+
+.local-backup-confirm {
+  display: grid;
+  width: min(480px, calc(100vw - 48px));
+  gap: 16px;
+  padding: 20px;
+  border: 1px solid rgba(47, 111, 78, 0.32);
+  border-radius: var(--radius);
+  background: var(--panel);
+  box-shadow: 0 24px 64px rgba(15, 34, 40, 0.24);
+}
+
+.local-backup-confirm-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #2f6f4e;
+}
+
+.local-backup-confirm-heading span,
+.local-backup-confirm-heading strong {
+  display: block;
+}
+
+.local-backup-confirm-heading span {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.local-backup-confirm-heading strong {
+  max-width: 390px;
+  margin-top: 3px;
+  overflow: hidden;
+  font-size: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.local-backup-confirm p {
+  margin: 0;
+  color: var(--muted);
+  line-height: 1.7;
+}
+
+.local-backup-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.local-backup-restore {
+  color: #fff;
+  border-color: #2f6f4e;
+  background: #2f6f4e;
+}
+
+.local-backup-restore:hover:not(:disabled) {
+  border-color: #24583e;
+  background: #24583e;
 }
 
 .navigation-links-dialog {
