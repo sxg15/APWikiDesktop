@@ -1559,6 +1559,7 @@ export default function App() {
   const [serverUrl, setServerUrl] = useState("");
   const [authToken, setAuthToken] = useState("");
   const [currentUser, setCurrentUser] = useState<AuthUser>();
+  const [editorName, setEditorName] = useState("");
   const [remoteUsers, setRemoteUsers] = useState<AuthUser[]>([]);
   const [syncText, setSyncText] = useState("本地资料库");
   const [syncTone, setSyncTone] = useState<"ok" | "warn">("ok");
@@ -1651,6 +1652,7 @@ export default function App() {
         setServerUrl(savedServerUrl);
         setAuthToken(settings.authToken ?? "");
         setCurrentUser(settings.currentUser);
+        setEditorName(settings.editorName?.trim() ?? "");
         configureLibraryAccess(settings);
         if (nextMode === "remote" && savedServerUrl && settings.authToken) {
           setLibraryDir(savedServerUrl);
@@ -2337,12 +2339,18 @@ export default function App() {
     entry?: KnowledgeEntry,
   ) {
     if (!libraryDir) return;
+    let nextEntry = entry;
+    if (action === "apply") {
+      const updatedBy = requireEditorName();
+      if (!updatedBy) return;
+      if (nextEntry) nextEntry = { ...nextEntry, updatedBy };
+    }
     const run = await resolveSourceUpdateProposal(
       libraryDir,
       runId,
       proposalId,
       action,
-      entry,
+      nextEntry,
     );
     replaceSourceUpdateRun(run);
     const proposal = run.proposals.find((item) => item.id === proposalId);
@@ -2407,6 +2415,7 @@ export default function App() {
     currentUser: AuthUser | undefined;
     displayLanguage: LanguageCode;
     fallbackLanguage: LanguageCode;
+    editorName: string;
     advancedFilterPresets: AdvancedFilterPresetMap;
     advancedFilterStates: AdvancedFilterStateMap;
   }>) {
@@ -2418,12 +2427,33 @@ export default function App() {
       currentUser,
       displayLanguage: currentLanguage,
       fallbackLanguage,
+      editorName,
       advancedFilterPresets,
       advancedFilterStates,
       ...patch,
     };
     configureLibraryAccess(nextSettings);
     await saveSettings(nextSettings);
+  }
+
+  async function handleSaveEditorName(value: string) {
+    const nextName = value.trim();
+    await persistSettings({ editorName: nextName });
+    setEditorName(nextName);
+    setStatus({
+      tone: nextName ? "ok" : "warn",
+      text: nextName
+        ? `人员名称已保存：${nextName}`
+        : "人员名称已清空，填写后才能保存条目。",
+    });
+  }
+
+  function requireEditorName() {
+    const name = editorName.trim();
+    if (name) return name;
+    setStatus({ tone: "warn", text: "请先在设置中填写人员名称，再保存条目。" });
+    openSettings("library");
+    return "";
   }
 
   function askUnsavedChoice(scope: UnsavedScope) {
@@ -2774,7 +2804,9 @@ export default function App() {
       currentUser: session.user,
       displayLanguage: currentLanguage,
       fallbackLanguage,
+      editorName,
       advancedFilterPresets,
+      advancedFilterStates,
     };
     configureLibraryAccess(nextSettings);
     setLibraryMode("remote");
@@ -2831,6 +2863,8 @@ export default function App() {
 
   async function handleNewEntry() {
     if (!selectedTemplate || !libraryDir) return;
+    const updatedBy = requireEditorName();
+    if (!updatedBy) return;
     const createdAt = nowIso();
     const values = valuesFromTemplate(selectedTemplate);
     const entry: KnowledgeEntry = {
@@ -2850,6 +2884,7 @@ export default function App() {
       },
       createdAt,
       updatedAt: createdAt,
+      updatedBy,
     };
     await saveEntry(libraryDir, entry);
     setEntries((current) => [entry, ...current]);
@@ -2864,6 +2899,8 @@ export default function App() {
     if (!libraryDir || !selectedTemplate || !selectedEntry || !selectedBaseEntry) {
       return false;
     }
+    const updatedBy = requireEditorName();
+    if (!updatedBy) return false;
     const missing = selectedTemplate.fields.filter((field) =>
       requiredMissing(field, selectedEntry.values[field.id]),
     );
@@ -2882,6 +2919,7 @@ export default function App() {
         entryTitle(selectedTemplate, selectedEntry),
       ),
       updatedAt: nowIso(),
+      updatedBy,
     };
     await saveEntry(libraryDir, next);
     setEntries((current) =>
@@ -3798,6 +3836,7 @@ export default function App() {
       <SettingsDialog
         activeTab={settingsTab}
         currentUser={currentUser}
+        editorName={editorName}
         fallbackLanguage={fallbackLanguage}
         libraryDir={libraryDir}
         libraryMode={libraryMode}
@@ -3818,6 +3857,7 @@ export default function App() {
           handleRemoteAuth(action, nextServerUrl, username, password)
         }
         onRemoteLogout={() => void logoutRemote()}
+        onSaveEditorName={handleSaveEditorName}
         onSelectTab={setSettingsTab}
         onToggleSidebar={() => setSidebarCollapsed((current) => !current)}
         onUpdateRemoteUser={(userId, patch) => patchRemoteUser(userId, patch)}
@@ -6282,6 +6322,7 @@ function proposalStatusLabel(proposal: SourceUpdateProposal) {
 function SettingsDialog({
   activeTab,
   currentUser,
+  editorName,
   fallbackLanguage,
   libraryDir,
   libraryMode,
@@ -6293,6 +6334,7 @@ function SettingsDialog({
   onRefreshRemoteUsers,
   onRemoteAuth,
   onRemoteLogout,
+  onSaveEditorName,
   onSelectTab,
   onToggleSidebar,
   onUpdateRemoteUser,
@@ -6304,6 +6346,7 @@ function SettingsDialog({
 }: {
   activeTab: SettingsTab;
   currentUser?: AuthUser;
+  editorName: string;
   fallbackLanguage: LanguageCode;
   libraryDir: string;
   libraryMode: "local" | "remote";
@@ -6320,6 +6363,7 @@ function SettingsDialog({
     password: string,
   ) => Promise<void>;
   onRemoteLogout: () => void;
+  onSaveEditorName: (value: string) => Promise<void>;
   onSelectTab: (tab: SettingsTab) => void;
   onToggleSidebar: () => void;
   onUpdateRemoteUser: (
@@ -6333,15 +6377,18 @@ function SettingsDialog({
   syncText: string;
 }) {
   const [serverDraft, setServerDraft] = useState(serverUrl || "http://127.0.0.1:8080");
+  const [editorNameDraft, setEditorNameDraft] = useState(editorName);
   const [usernameDraft, setUsernameDraft] = useState("");
   const [passwordDraft, setPasswordDraft] = useState("");
   const [remoteBusy, setRemoteBusy] = useState(false);
+  const [editorNameBusy, setEditorNameBusy] = useState(false);
 
   useEffect(() => {
     if (open) {
       setServerDraft(serverUrl || "http://127.0.0.1:8080");
+      setEditorNameDraft(editorName);
     }
-  }, [open, serverUrl]);
+  }, [editorName, open, serverUrl]);
 
   if (!open) return null;
 
@@ -6359,6 +6406,18 @@ function SettingsDialog({
       window.alert(String(error));
     } finally {
       setRemoteBusy(false);
+    }
+  }
+
+  async function saveEditorNameDraft() {
+    setEditorNameBusy(true);
+    try {
+      await onSaveEditorName(editorNameDraft);
+      setEditorNameDraft(editorNameDraft.trim());
+    } catch (error) {
+      window.alert(String(error));
+    } finally {
+      setEditorNameBusy(false);
     }
   }
 
@@ -6421,6 +6480,35 @@ function SettingsDialog({
           <div className="settings-panel">
             {activeTab === "library" && (
               <div className="settings-page">
+                <div className="setting-row editor-name-setting">
+                  <div>
+                    <span>人员名称</span>
+                    <strong>{editorName || "尚未设置"}</strong>
+                  </div>
+                  <div className="editor-name-control">
+                    <input
+                      aria-label="人员名称"
+                      maxLength={80}
+                      placeholder="例如：张三"
+                      value={editorNameDraft}
+                      onChange={(event) => setEditorNameDraft(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") void saveEditorNameDraft();
+                      }}
+                    />
+                    <button
+                      className="setting-primary"
+                      disabled={editorNameBusy}
+                      onClick={() => void saveEditorNameDraft()}
+                    >
+                      <Save size={16} />
+                      保存名称
+                    </button>
+                  </div>
+                </div>
+                <div className="setting-note">
+                  人员名称会写入每次保存的条目；名称为空时不能新建、保存或应用条目更新。
+                </div>
                 <div className="setting-row">
                   <div>
                     <span>资料库模式</span>
@@ -6943,6 +7031,12 @@ function EntryEditor({
               </ReactMarkdown>
             ),
           )}
+          <footer className="entry-update-meta">
+            <span>
+              更新时间：<time dateTime={entry.updatedAt}>{formatDate(entry.updatedAt)}</time>
+            </span>
+            <span>更新人员：{entry.updatedBy?.trim() || "未记录"}</span>
+          </footer>
         </article>
       </div>
       )}

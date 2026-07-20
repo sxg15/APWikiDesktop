@@ -112,6 +112,7 @@ export interface KnowledgeEntry {
   translations?: Partial<Record<LanguageCode, KnowledgeEntryTranslation>>;
   createdAt: string;
   updatedAt: string;
+  updatedBy?: string;
 }
 
 export interface KnowledgeEntryTranslation {
@@ -326,6 +327,7 @@ export interface AppSettings {
   lastSyncVersion?: number;
   displayLanguage?: LanguageCode;
   fallbackLanguage?: LanguageCode;
+  editorName?: string;
   advancedFilterPresets?: AdvancedFilterPresetMap;
   advancedFilterStates?: AdvancedFilterStateMap;
 }

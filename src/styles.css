@@ -2400,12 +2400,33 @@ textarea {
 }
 
 .markdown-preview {
+  display: flex;
   min-height: 0;
   flex: 1;
+  flex-direction: column;
   overflow: auto;
   padding: 22px 24px 44px;
   color: var(--text);
   line-height: 1.72;
+}
+
+.entry-update-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  margin-top: auto;
+  padding-top: 40px;
+  color: var(--muted);
+  border-top: 1px solid transparent;
+  font-size: 12px;
+}
+
+.entry-update-meta::before {
+  width: 100%;
+  height: 1px;
+  margin-bottom: 4px;
+  background: var(--line);
+  content: "";
 }
 
 .markdown-preview h1 {
@@ -2996,7 +3017,7 @@ textarea {
 
 .settings-overlay {
   position: fixed;
-  z-index: 70;
+  z-index: 95;
   inset: 0;
   display: grid;
   place-items: center;
@@ -4034,6 +4055,18 @@ textarea {
   gap: 8px;
   padding: 0 12px;
   white-space: nowrap;
+}
+
+.editor-name-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.editor-name-control input {
+  width: min(260px, 28vw);
+  height: 36px;
+  padding: 0 10px;
 }
 
 .setting-primary {

@@ -779,6 +779,9 @@ export async function deleteTemplate(libraryDir: string, templateId: string) {
 }
 
 export async function saveEntry(libraryDir: string, entry: KnowledgeEntry) {
+  if (!entry.updatedBy?.trim()) {
+    throw new Error("请先在设置中填写人员名称，再保存条目。");
+  }
   if (isRemoteMode()) {
     const saved = await pushRemoteObject("entry", entry);
     Object.assign(entry, saved);

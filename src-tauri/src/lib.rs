@@ -26,6 +26,7 @@ struct AppSettings {
     last_sync_version: Option<i64>,
     display_language: Option<String>,
     fallback_language: Option<String>,
+    editor_name: Option<String>,
     advanced_filter_presets: Option<Value>,
     advanced_filter_states: Option<Value>,
 }
@@ -2172,6 +2173,7 @@ mod tests {
         assert_eq!(loaded.navigation_links, links);
 
         let settings: AppSettings = serde_json::from_value(json!({
+            "editorName": "ABYA 编辑组",
             "advancedFilterStates": {
                 "tile": { "sortKey": "id", "sortDirection": "asc" }
             }
@@ -2179,6 +2181,7 @@ mod tests {
         .expect("filter states should deserialize");
         let serialized = serde_json::to_value(settings)
             .expect("filter states should serialize");
+        assert_eq!(serialized["editorName"], "ABYA 编辑组");
         assert_eq!(serialized["advancedFilterStates"]["tile"]["sortKey"], "id");
 
         fs::remove_dir_all(root).expect("navigation test library should be cleaned");
