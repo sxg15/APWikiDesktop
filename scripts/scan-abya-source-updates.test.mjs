@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -192,6 +193,84 @@ test("limits comparisons to configured template paths and resets the scope basel
     const scopeRun = readJson(scopeResult.runFile);
     assert.equal(scopeRun.baselineReason, "scope-changed");
     assert.equal(scopeRun.proposals.length, 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("ignores Unity metadata and markdown while recognizing a pure tile move", () => {
+  const root = mkdtempSync(join(tmpdir(), "apwiki-source-tile-move-"));
+  const source = join(root, "UnityProject");
+  const library = join(root, "Library");
+  const oldDir = join(source, "Assets", "SO", "Tile", "CustomTile", "OldGroup");
+  const newDir = join(source, "Assets", "SO", "Tile", "CustomTile", "NewGroup");
+  const oldAsset = join(oldDir, "MovedTile.asset");
+  const oldMeta = `${oldAsset}.meta`;
+  const entryDir = join(library, "entries", "tile", "tile-moved");
+  try {
+    writeText(
+      oldAsset,
+      [
+        "%YAML 1.1",
+        "MonoBehaviour:",
+        "  m_Name: MovedTile",
+        "  NameSpace: AbyaPB",
+        "  TileName: MovedTile",
+        "",
+      ].join("\n"),
+    );
+    writeText(oldMeta, "fileFormatVersion: 2\nguid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n");
+    writeText(join(oldDir, "README.md"), "scanner notes\n");
+    writeJson(join(library, ".apwiki-library.json"), { initialized: true });
+    writeJson(join(library, "source-updates", "config.json"), {
+      schemaVersion: 1,
+      targets: [{ templateId: "tile", path: "Assets/SO/Tile/CustomTile" }],
+    });
+    writeJson(join(entryDir, "entry.json"), {
+      id: "tile-moved",
+      templateId: "tile",
+      groupIds: ["World"],
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+    writeJson(join(entryDir, "zh.json"), {
+      title: "MovedTile",
+      values: { Namespace: "AbyaPB", name: "MovedTile" },
+    });
+
+    const baselineResult = runScanner(source, library);
+    const baselineManifest = readJson(join(dirname(baselineResult.runFile), "manifest.json"));
+    assert.deepEqual(
+      baselineManifest.files.map((item) => item.path),
+      ["Assets/SO/Tile/CustomTile/OldGroup/MovedTile.asset"],
+    );
+    copyFileSync(
+      join(dirname(baselineResult.runFile), "manifest.json"),
+      join(library, "source-updates", "baseline.json"),
+    );
+
+    mkdirSync(newDir, { recursive: true });
+    const newAsset = join(newDir, "MovedTile.asset");
+    renameSync(oldAsset, newAsset);
+    renameSync(oldMeta, `${newAsset}.meta`);
+    writeText(join(oldDir, "README.md"), "changed scanner notes\n");
+
+    const changeResult = runScanner(source, library);
+    const run = readJson(changeResult.runFile);
+    assert.equal(run.summary.added, 0);
+    assert.equal(run.summary.removed, 0);
+    assert.equal(run.summary.moved, 1);
+    assert.equal(run.proposals.length, 1);
+    assert.equal(run.proposals[0].changeType, "moved");
+    assert.equal(run.proposals[0].aiStatus, "ready");
+    assert.equal(run.proposals[0].confidence, "high");
+    assert.deepEqual(run.proposals[0].changedFields, ["SourcePath"]);
+    assert.equal(run.proposals[0].entryId, "tile-moved");
+    assert.deepEqual(run.proposals[0].proposedEntry, run.proposals[0].currentEntry);
+    execFileSync(process.execPath, [validator, changeResult.runFile], {
+      cwd: projectRoot,
+      stdio: "pipe",
+    });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

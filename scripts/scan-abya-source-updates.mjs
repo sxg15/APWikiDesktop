@@ -102,23 +102,19 @@ function collectTrackedFiles(configuredTargets) {
   if (configuredTargets) return collectConfiguredFiles(configuredTargets);
   const tracked = new Map();
   const specs = [
-    ["Assets/SO/APC/Function", "apc-function", new Set([".asset", ".meta"])],
-    [
-      "Assets/SO/APC/NestedVariable",
-      "apc-nested-variable",
-      new Set([".asset", ".meta"]),
-    ],
-    ["Assets/SO/Tile/CustomTile", "tile", new Set([".asset", ".meta"])],
-    ["Assets/Scripts", "shared-code", new Set([".cs", ".meta"])],
+    ["Assets/SO/APC/Function", "apc-function", new Set([".asset"])],
+    ["Assets/SO/APC/NestedVariable", "apc-nested-variable", new Set([".asset"])],
+    ["Assets/SO/Tile/CustomTile", "tile", new Set([".asset"])],
+    ["Assets/Scripts", "shared-code", new Set([".cs"])],
     [
       "Assets/Localization/APC/BuildingBlockDescriptionText",
       "shared-localization",
-      new Set([".asset", ".meta"]),
+      new Set([".asset"]),
     ],
     [
       "Assets/Localization/APC/NestedVariable",
       "shared-localization",
-      new Set([".asset", ".meta"]),
+      new Set([".asset"]),
     ],
   ];
   for (const [relativeRoot, kind, extensions] of specs) {
@@ -152,7 +148,6 @@ function collectTrackedFiles(configuredTargets) {
       const file = resolveUnityPath(value);
       if (file && existsSync(file) && statSync(file).isFile()) {
         addTrackedFile(tracked, file, "tile");
-        if (existsSync(`${file}.meta`)) addTrackedFile(tracked, `${file}.meta`, "tile");
       }
     }
   }
@@ -168,8 +163,10 @@ function collectConfiguredFiles(targets) {
     const kind = kindForTemplate(target.templateId);
     const path = resolveConfiguredTargetPath(target.path);
     const files = statSync(path).isDirectory()
-      ? walkFiles(path)
-      : [path];
+      ? walkFiles(path, trackedExtensionsForKind(kind))
+      : trackedExtensionsForKind(kind).has(fileExtension(path))
+        ? [path]
+        : [];
     for (const file of files) addTrackedFile(tracked, file, kind, target.templateId);
   }
   return [...tracked.values()].sort((left, right) =>
@@ -354,27 +351,40 @@ function createChangeRun(manifest, changes, entryIndex) {
       const currentEntry = entryId ? entryIndex.byId.get(entryId) : undefined;
       const title =
         currentEntry?.title || record.sourceName || record.sourceId || basename(record.path);
+      const moved = change.type === "moved";
       const evidence = [
-        { label: "源文件", value: record.path },
+        ...(moved
+          ? [
+              { label: "原目录", value: change.before.path },
+              { label: "新目录", value: change.after.path },
+            ]
+          : [{ label: "源文件", value: record.path }]),
         ...(record.sourceId ? [{ label: "源 ID", value: record.sourceId }] : []),
         ...(record.sourceGuid ? [{ label: "Unity GUID", value: record.sourceGuid }] : []),
-        ...(change.before ? [{ label: "原哈希", value: change.before.hash }] : []),
-        ...(change.after ? [{ label: "新哈希", value: change.after.hash }] : []),
+        ...(moved
+          ? [{ label: "内容哈希", value: record.hash }]
+          : [
+              ...(change.before ? [{ label: "原哈希", value: change.before.hash }] : []),
+              ...(change.after ? [{ label: "新哈希", value: change.after.hash }] : []),
+            ]),
       ];
       proposals.push({
         id: `source-update-${shortHash(`${change.type}\u0000${record.path}\u0000${entryId}`)}`,
         kind: record.kind,
         changeType: change.type,
         status: "pending",
-        aiStatus: "needs-review",
+        aiStatus: moved ? "ready" : "needs-review",
         sourceId: record.sourceId,
         sourceGuid: record.sourceGuid,
         sourcePath: record.path,
         entryId: entryId || undefined,
         templateId: currentEntry?.templateId || record.templateId,
         title,
-        summary: `${changeLabel(change.type)}：${record.path}`,
-        changedFields: [],
+        summary: moved
+          ? `移动目录：${change.before.path} -> ${change.after.path}`
+          : `${changeLabel(change.type)}：${record.path}`,
+        confidence: moved ? "high" : undefined,
+        changedFields: moved ? ["SourcePath"] : [],
         evidence,
         baseUpdatedAt: currentEntry?.updatedAt,
         currentEntry,
@@ -399,6 +409,7 @@ function createChangeRun(manifest, changes, entryIndex) {
       totalFiles: manifest.files.length,
       added: changes.filter((item) => item.type === "added").length,
       modified: changes.filter((item) => item.type === "modified").length,
+      moved: changes.filter((item) => item.type === "moved").length,
       removed: changes.filter((item) => item.type === "removed").length,
       mappedEntries: new Set(proposals.map((item) => item.entryId).filter(Boolean)).size,
       unmappedChanges: proposals.filter((item) => !item.entryId).length,
@@ -409,8 +420,16 @@ function createChangeRun(manifest, changes, entryIndex) {
 }
 
 function compareManifests(before, after) {
-  const previous = new Map((before.files || []).map((item) => [item.path, item]));
-  const current = new Map((after.files || []).map((item) => [item.path, item]));
+  const previous = new Map(
+    (before.files || [])
+      .filter(isTrackedManifestFile)
+      .map((item) => [item.path, item]),
+  );
+  const current = new Map(
+    (after.files || [])
+      .filter(isTrackedManifestFile)
+      .map((item) => [item.path, item]),
+  );
   const changes = [];
   for (const [path, item] of current) {
     const old = previous.get(path);
@@ -420,9 +439,47 @@ function compareManifests(before, after) {
   for (const [path, item] of previous) {
     if (!current.has(path)) changes.push({ type: "removed", before: item });
   }
-  return changes.sort((left, right) =>
+  return coalesceTileMoves(changes).sort((left, right) =>
     (left.after || left.before).path.localeCompare((right.after || right.before).path, "en"),
   );
+}
+
+function coalesceTileMoves(changes) {
+  const removedByIdentity = new Map();
+  for (const change of changes) {
+    if (change.type !== "removed" || change.before.kind !== "tile") continue;
+    const key = stableMoveIdentity(change.before);
+    if (!key) continue;
+    const candidates = removedByIdentity.get(key) || [];
+    candidates.push(change);
+    removedByIdentity.set(key, candidates);
+  }
+
+  const consumed = new Set();
+  const moves = [];
+  for (const change of changes) {
+    if (change.type !== "added" || change.after.kind !== "tile") continue;
+    const candidates = removedByIdentity.get(stableMoveIdentity(change.after)) || [];
+    const removed = candidates.find((candidate) => !consumed.has(candidate));
+    if (!removed) continue;
+    consumed.add(change);
+    consumed.add(removed);
+    moves.push({ type: "moved", before: removed.before, after: change.after });
+  }
+  return [...changes.filter((change) => !consumed.has(change)), ...moves];
+}
+
+function stableMoveIdentity(record) {
+  if (!record.sourceId || !record.sourceGuid || !record.hash) return "";
+  return `${record.kind}\u0000${record.sourceId}\u0000${record.sourceGuid}\u0000${record.hash}`;
+}
+
+function isTrackedManifestFile(record) {
+  return trackedExtensionsForKind(record.kind).has(fileExtension(record.path));
+}
+
+function trackedExtensionsForKind(kind) {
+  return kind === "shared-code" ? new Set([".cs"]) : new Set([".asset"]);
 }
 
 function writeRun(run, manifest) {
@@ -645,7 +702,10 @@ function shortHash(value) {
 }
 
 function changeLabel(value) {
-  return value === "added" ? "新增" : value === "removed" ? "删除" : "修改";
+  if (value === "added") return "新增";
+  if (value === "removed") return "删除";
+  if (value === "moved") return "移动";
+  return "修改";
 }
 
 function unityPath(value) {

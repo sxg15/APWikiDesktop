@@ -142,7 +142,7 @@ export type SourceUpdateKind =
   | "shared-code"
   | "shared-localization";
 
-export type SourceUpdateChangeType = "added" | "modified" | "removed";
+export type SourceUpdateChangeType = "added" | "modified" | "moved" | "removed";
 
 export type SourceUpdateProposalStatus = "pending" | "applied" | "ignored";
 
@@ -177,6 +177,7 @@ export interface SourceUpdateRunSummary {
   totalFiles: number;
   added: number;
   modified: number;
+  moved?: number;
   removed: number;
   mappedEntries: number;
   unmappedChanges: number;

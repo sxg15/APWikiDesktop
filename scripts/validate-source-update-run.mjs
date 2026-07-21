@@ -18,7 +18,7 @@ for (const proposal of run.proposals) {
   if (!proposal.sourcePath) throw new Error(`Missing sourcePath: ${proposal.id}`);
   if (!proposal.status) throw new Error(`Missing status: ${proposal.id}`);
   if (proposal.aiStatus === "ready") {
-    if (proposal.changeType !== "removed" && !proposal.proposedEntry) {
+    if (!["removed", "moved"].includes(proposal.changeType) && !proposal.proposedEntry) {
       throw new Error(`Ready proposal has no proposedEntry: ${proposal.id}`);
     }
     if (proposal.proposedEntry) {

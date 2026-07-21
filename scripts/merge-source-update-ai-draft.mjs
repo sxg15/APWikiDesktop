@@ -34,7 +34,7 @@ run.proposals = run.proposals.map((proposal) => {
     throw new Error(`Cannot replace a resolved proposal: ${proposal.id}`);
   }
   const proposedEntry = mergeProposedEntry(proposal.currentEntry, patch.proposedEntry);
-  if (proposal.changeType !== "removed" && !proposedEntry) {
+  if (!["removed", "moved"].includes(proposal.changeType) && !proposedEntry) {
     throw new Error(`AI draft has no proposedEntry: ${proposal.id}`);
   }
   if (proposedEntry) {

@@ -691,7 +691,7 @@ fn resolve_source_update_proposal(
             let template_id = required_json_string(current, "templateId")?;
             verify_source_update_base(&root, &template_id, &entry_id, base_updated_at.as_deref())?;
             delete_entry(library_dir.clone(), template_id, entry_id)?;
-        } else {
+        } else if change_type != "moved" {
             let next_entry = entry
                 .as_ref()
                 .ok_or_else(|| "Applying this proposal requires an entry.".to_string())?;
@@ -815,6 +815,17 @@ fn list_local_backups(library_dir: String) -> Result<LocalBackupState, String> {
 }
 
 #[tauri::command]
+fn delete_local_backup(
+    library_dir: String,
+    snapshot_id: String,
+) -> Result<LocalBackupState, String> {
+    recover_interrupted_local_backup_restore(&library_dir)?;
+    let root = existing_library_root(&library_dir)?;
+    delete_local_backup_snapshot(&root, &snapshot_id)?;
+    list_local_backup_state(&root)
+}
+
+#[tauri::command]
 fn create_local_backup(
     window: Window,
     library_dir: String,
@@ -931,6 +942,7 @@ pub fn run() {
             resolve_source_update_proposal,
             resolve_source_update_run_batch,
             list_local_backups,
+            delete_local_backup,
             create_local_backup,
             restore_local_backup
         ])
@@ -1145,6 +1157,65 @@ fn list_local_backup_state(library_root: &Path) -> Result<LocalBackupState, Stri
         backup_root: backup_root.to_string_lossy().to_string(),
         snapshots,
     })
+}
+
+fn delete_local_backup_snapshot(
+    library_root: &Path,
+    snapshot_id: &str,
+) -> Result<LocalBackupSnapshot, String> {
+    validate_backup_snapshot_id(snapshot_id)?;
+    let backup_root = local_backup_root_path(library_root)?;
+    if !backup_root.is_dir() {
+        return Err(format!("Backup snapshot was not found: {snapshot_id}"));
+    }
+    if fs::symlink_metadata(&backup_root)
+        .map_err(|error| format!("Failed to inspect backup folder: {error}"))?
+        .file_type()
+        .is_symlink()
+    {
+        return Err("Backup folder cannot be a symbolic link.".to_string());
+    }
+    validate_local_backup_marker(&backup_root, library_root)?;
+
+    let snapshots_root = backup_root.join("snapshots");
+    if !snapshots_root.is_dir() {
+        return Err(format!("Backup snapshot was not found: {snapshot_id}"));
+    }
+    if fs::symlink_metadata(&snapshots_root)
+        .map_err(|error| format!("Failed to inspect snapshots folder: {error}"))?
+        .file_type()
+        .is_symlink()
+    {
+        return Err("Snapshots folder cannot be a symbolic link.".to_string());
+    }
+
+    let snapshot_root = snapshots_root.join(snapshot_id);
+    let metadata = fs::symlink_metadata(&snapshot_root)
+        .map_err(|_| format!("Backup snapshot was not found: {snapshot_id}"))?;
+    if metadata.file_type().is_symlink() {
+        return Err("Backup snapshot cannot be a symbolic link.".to_string());
+    }
+    if !metadata.is_dir() {
+        return Err(format!("Backup snapshot was not found: {snapshot_id}"));
+    }
+
+    let canonical_snapshots_root = snapshots_root
+        .canonicalize()
+        .map_err(|error| format!("Failed to resolve snapshots folder: {error}"))?;
+    let canonical_snapshot_root = snapshot_root
+        .canonicalize()
+        .map_err(|error| format!("Failed to resolve backup snapshot: {error}"))?;
+    if canonical_snapshot_root.parent() != Some(canonical_snapshots_root.as_path()) {
+        return Err("Backup snapshot path escapes the snapshots folder.".to_string());
+    }
+
+    let snapshot: LocalBackupSnapshot = read_json(&canonical_snapshot_root.join("snapshot.json"))?;
+    if snapshot.schema_version != 1 || snapshot.id != snapshot_id {
+        return Err("Backup snapshot metadata is inconsistent.".to_string());
+    }
+    fs::remove_dir_all(&canonical_snapshot_root)
+        .map_err(|error| format!("Failed to delete backup snapshot: {error}"))?;
+    Ok(snapshot)
 }
 
 fn backup_timestamp() -> Result<(u64, u128), String> {
@@ -3052,6 +3123,76 @@ mod tests {
     }
 
     #[test]
+    fn accepts_source_move_without_rewriting_the_entry() {
+        let root =
+            std::env::temp_dir().join(format!("apwiki-source-move-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let library_dir = root.to_string_lossy().to_string();
+        let current = json!({
+            "id": "tile-1",
+            "templateId": "tile",
+            "title": "MovedTile",
+            "values": { "Namespace": "AbyaPB", "name": "MovedTile" },
+            "groupIds": ["World"],
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "updatedAt": "2026-01-01T00:00:00.000Z"
+        });
+        save_entry(library_dir.clone(), current.clone()).expect("entry should be saved");
+
+        let run_dir = root.join("source-updates").join("runs").join("run-move");
+        fs::create_dir_all(&run_dir).expect("run folder should be created");
+        write_json(
+            &run_dir.join("manifest.json"),
+            &json!({ "schemaVersion": 1, "files": [] }),
+        )
+        .expect("manifest should be saved");
+        write_json(
+            &run_dir.join("run.json"),
+            &json!({
+                "schemaVersion": 1,
+                "id": "run-move",
+                "runType": "changes",
+                "status": "reviewing",
+                "createdAt": "2026-01-02T00:00:00.000Z",
+                "manifestFile": "manifest.json",
+                "proposals": [{
+                    "id": "proposal-move",
+                    "kind": "tile",
+                    "changeType": "moved",
+                    "status": "pending",
+                    "aiStatus": "ready",
+                    "sourcePath": "Assets/SO/Tile/CustomTile/New/MovedTile.asset",
+                    "title": "MovedTile",
+                    "summary": "目录移动",
+                    "evidence": [],
+                    "currentEntry": current
+                }]
+            }),
+        )
+        .expect("run should be saved");
+
+        let resolved = resolve_source_update_proposal(
+            library_dir.clone(),
+            "run-move".to_string(),
+            "proposal-move".to_string(),
+            "apply".to_string(),
+            None,
+            "2026-01-03T00:00:00.000Z".to_string(),
+        )
+        .expect("move should be accepted without an entry payload");
+        assert_eq!(resolved["status"], "completed");
+        assert_eq!(resolved["proposals"][0]["status"], "applied");
+
+        let loaded = load_library_state(library_dir, None).expect("library should reload");
+        assert_eq!(loaded.entries[0]["title"], "MovedTile");
+        assert_eq!(
+            loaded.entries[0]["updatedAt"],
+            "2026-01-01T00:00:00.000Z"
+        );
+        fs::remove_dir_all(root).expect("source move test library should be cleaned");
+    }
+
+    #[test]
     fn saves_source_update_targets_and_supersedes_review_runs() {
         let root = std::env::temp_dir().join(format!(
             "apwiki-source-config-test-{}",
@@ -3223,6 +3364,59 @@ mod tests {
         assert_eq!(serialized["advancedFilterStates"]["tile"]["sortKey"], "id");
 
         fs::remove_dir_all(root).expect("navigation test library should be cleaned");
+    }
+
+    #[test]
+    fn deletes_only_the_requested_local_backup_snapshot() {
+        let root = std::env::temp_dir().join(format!(
+            "apwiki-local-backup-delete-test-{}",
+            std::process::id()
+        ));
+        let backup_root = root
+            .parent()
+            .expect("backup test root should have a parent")
+            .join(format!(
+                "{}.apwiki-backups",
+                root.file_name().unwrap().to_string_lossy()
+            ));
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&backup_root);
+        fs::create_dir_all(&root).expect("test library should be created");
+        write_json(
+            &root.join(".apwiki-library.json"),
+            &json!({ "initialized": true }),
+        )
+        .expect("library marker should be saved");
+        fs::write(root.join("content.txt"), "version one").expect("content should be saved");
+
+        let canonical_root = existing_library_root(&root.to_string_lossy())
+            .expect("test library should resolve");
+        let first = create_local_backup_snapshot(&canonical_root, "first", false, None)
+            .expect("first backup should be created");
+        fs::write(root.join("content.txt"), "version two").expect("content should change");
+        let second = create_local_backup_snapshot(&canonical_root, "second", false, None)
+            .expect("second backup should be created");
+
+        let deleted = delete_local_backup_snapshot(&canonical_root, &first.id)
+            .expect("requested backup should be deleted");
+        assert_eq!(deleted.id, first.id);
+        assert!(!backup_root.join("snapshots").join(&first.id).exists());
+        assert!(backup_root.join("snapshots").join(&second.id).is_dir());
+        assert_eq!(
+            list_local_backup_state(&canonical_root)
+                .expect("backup history should load")
+                .snapshots
+                .len(),
+            1
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("content.txt")).expect("library content should remain"),
+            "version two"
+        );
+        assert!(delete_local_backup_snapshot(&canonical_root, "../outside").is_err());
+
+        fs::remove_dir_all(root).expect("test library should be cleaned");
+        fs::remove_dir_all(backup_root).expect("backup test snapshots should be cleaned");
     }
 
     #[test]

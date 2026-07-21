@@ -382,6 +382,28 @@ export async function saveSettings(settings: AppSettings) {
   localStorage.setItem(settingsKey, JSON.stringify(settings));
 }
 
+export async function chooseAiProposalFile() {
+  if (isRemoteMode()) throw new Error("AI 提案审核仅支持本地资料库。");
+  if (isTauri()) {
+    const selected = await open({
+      directory: false,
+      filters: [{ name: "JSON", extensions: ["json"] }],
+      multiple: false,
+      title: "选择 AI 提案文件",
+    });
+    if (typeof selected !== "string") return undefined;
+    const [file] = await invoke<ExternalFile[]>("read_external_files", {
+      sourcePaths: [selected],
+    });
+    if (!file) return undefined;
+    return {
+      fileName: file.fileName,
+      text: new TextDecoder().decode(base64ToBytes(file.contentBase64)),
+    };
+  }
+  return readBrowserTextFile();
+}
+
 export async function listLocalBackups(
   libraryDir: string,
 ): Promise<LocalBackupState> {
@@ -392,6 +414,19 @@ export async function listLocalBackups(
     return { backupRoot: "", snapshots: [] };
   }
   return invoke<LocalBackupState>("list_local_backups", { libraryDir });
+}
+
+export async function deleteLocalBackup(
+  libraryDir: string,
+  snapshotId: string,
+): Promise<LocalBackupState> {
+  if (runtimeAccess.mode === "remote") {
+    throw new Error("本地备份仅支持本地资料库。");
+  }
+  if (!isTauri()) {
+    throw new Error("删除本地备份需要在 AP Wiki 桌面程序中使用。");
+  }
+  return invoke<LocalBackupState>("delete_local_backup", { libraryDir, snapshotId });
 }
 
 async function runLocalBackupTask<T>(
@@ -582,7 +617,7 @@ export async function resolveSourceUpdateProposal(
         proposal.currentEntry.templateId,
         proposal.currentEntry.id,
       );
-    } else {
+    } else if (proposal.changeType !== "moved") {
       if (!nextEntry) throw new Error("这个方案还没有可应用的条目内容。");
       const library = await loadLibrary(libraryDir);
       const current = library.entries.find((item) => item.id === nextEntry.id);
@@ -1382,6 +1417,26 @@ function readBrowserImages(multiple: boolean) {
   });
 }
 
+function readBrowserTextFile() {
+  return new Promise<{ fileName: string; text: string } | undefined>((resolve) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "application/json,.json";
+    input.onchange = () => {
+      const file = input.files?.[0];
+      if (!file) {
+        resolve(undefined);
+        return;
+      }
+      void file.text().then(
+        (text) => resolve({ fileName: file.name, text }),
+        () => resolve(undefined),
+      );
+    };
+    input.click();
+  });
+}
+
 function readBrowserUploadFiles(multiple: boolean) {
   return new Promise<ExternalFile[]>((resolve) => {
     const input = document.createElement("input");
@@ -1440,6 +1495,11 @@ function bytesToBase64(bytes: Uint8Array) {
     binary += String.fromCharCode(...chunk);
   }
   return btoa(binary);
+}
+
+function base64ToBytes(value: string) {
+  const binary = atob(value);
+  return Uint8Array.from(binary, (character) => character.charCodeAt(0));
 }
 
 function bytesToArrayBuffer(bytes: Uint8Array) {

@@ -63,3 +63,16 @@ npm.cmd run validate:abya-update -- '<run.json>'
 Applying a proposal checks that the entry has not changed since the scan, then
 writes through the existing local Tauri persistence path. The collaboration
 server is not part of this workflow.
+
+## AI proposal reviews
+
+Open **AI proposals** in the desktop toolbar to import a schema-version-1 JSON
+proposal package. The review dialog separates template, entry, and navigation
+changes, shows the current and proposed JSON side by side, and supports
+per-item apply/ignore actions or dependency-ordered batch application.
+
+Imported review state is retained per local library. Applying checks that the
+target has not changed since import, preserves stable entry identity, and
+blocks navigation rules until their target entries exist. Desktop batch apply
+creates a local safety backup before writing the template, entries, and
+navigation table.

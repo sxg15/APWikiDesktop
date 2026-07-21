@@ -20,7 +20,10 @@
     "validate:abya-update": "node scripts/validate-source-update-run.mjs",
     "merge:abya-ai-draft": "node scripts/merge-source-update-ai-draft.mjs",
     "test:abya-scanner": "node --test scripts/scan-abya-source-updates.test.mjs",
-    "test:navigation-links": "node --test src/navigationLinks.test.mjs"
+    "test:ai-proposals": "node --test src/aiProposals.test.mjs",
+    "test:line-diff": "node --test src/lineDiff.test.mjs",
+    "test:navigation-links": "node --test src/navigationLinks.test.mjs",
+    "test:entry-navigation": "node --test src/entryNavigation.test.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.9.0",
