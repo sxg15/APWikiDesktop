@@ -125,6 +125,17 @@ struct ExternalFile {
     content_base64: String,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AiProposalAssetImport {
+    id: String,
+    entry_id: String,
+    source_path: String,
+    target_path: String,
+    sha256: String,
+    size: u64,
+}
+
 const DEFAULT_LANGUAGE: &str = "zh";
 const SUPPORTED_LANGUAGES: [&str; 9] = ["zh", "en", "ja", "ko", "it", "es", "de", "pt", "ru"];
 const PROGRESS_EVENT: &str = "apwiki-progress";
@@ -413,6 +424,164 @@ fn import_entry_images(
         mark_library_initialized(&root)?;
     }
     Ok(imported)
+}
+
+#[tauri::command]
+fn import_ai_proposal_assets(
+    library_dir: String,
+    proposal_path: String,
+    assets: Vec<AiProposalAssetImport>,
+) -> Result<Vec<String>, String> {
+    if assets.len() > 4096 {
+        return Err("An AI proposal cannot import more than 4096 assets.".to_string());
+    }
+    let root = ensure_library(&library_dir)?
+        .canonicalize()
+        .map_err(|error| format!("Failed to locate library folder: {error}"))?;
+    let proposal = PathBuf::from(&proposal_path)
+        .canonicalize()
+        .map_err(|error| format!("Failed to locate AI proposal file: {error}"))?;
+    if !proposal.is_file() {
+        return Err("AI proposal path must be a file.".to_string());
+    }
+    let proposal_root = proposal
+        .parent()
+        .ok_or_else(|| "AI proposal file has no parent folder.".to_string())?
+        .canonicalize()
+        .map_err(|error| format!("Failed to locate AI proposal folder: {error}"))?;
+    let total_size = assets.iter().try_fold(0u64, |total, asset| {
+        total
+            .checked_add(asset.size)
+            .ok_or_else(|| "AI proposal asset size overflowed.".to_string())
+    })?;
+    if total_size > 200 * 1024 * 1024 {
+        return Err("AI proposal assets cannot exceed 200 MB in total.".to_string());
+    }
+
+    let mut imported = Vec::with_capacity(assets.len());
+    let mut created = Vec::new();
+    let result = (|| {
+        for asset in &assets {
+            validate_id(&asset.id)?;
+            validate_id(&asset.entry_id)?;
+            validate_relative_asset_path(&asset.source_path, false)?;
+            validate_relative_asset_path(&asset.target_path, true)?;
+            if asset.sha256.len() != 64
+                || !asset.sha256.chars().all(|ch| ch.is_ascii_hexdigit())
+            {
+                return Err(format!("AI proposal asset {} has an invalid SHA-256.", asset.id));
+            }
+            let source = proposal_root
+                .join(Path::new(&asset.source_path))
+                .canonicalize()
+                .map_err(|error| {
+                    format!("Failed to locate AI proposal asset {}: {error}", asset.id)
+                })?;
+            if !source.starts_with(&proposal_root) || !source.is_file() {
+                return Err(format!(
+                    "AI proposal asset {} must stay inside the proposal folder.",
+                    asset.id
+                ));
+            }
+            let source_ext = image_extension(&source)?;
+            let target = root.join(Path::new(&asset.target_path));
+            let target_ext = image_extension(&target)?;
+            if source_ext != target_ext {
+                return Err(format!(
+                    "AI proposal asset {} source and target extensions differ.",
+                    asset.id
+                ));
+            }
+            let (source_size, source_hash) = hash_file(&source)?;
+            if source_size != asset.size || source_hash != asset.sha256.to_ascii_lowercase() {
+                return Err(format!(
+                    "AI proposal asset {} does not match its size or SHA-256.",
+                    asset.id
+                ));
+            }
+            if target.exists() {
+                let (target_size, target_hash) = hash_file(&target)?;
+                if target_size != asset.size || target_hash != source_hash {
+                    return Err(format!(
+                        "AI proposal target already exists with different content: {}",
+                        asset.target_path
+                    ));
+                }
+                imported.push(asset.target_path.clone());
+                continue;
+            }
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|error| format!("Failed to create {:?}: {error}", parent))?;
+                let parent = parent
+                    .canonicalize()
+                    .map_err(|error| format!("Failed to verify {:?}: {error}", parent))?;
+                if !parent.starts_with(&root) {
+                    return Err("AI proposal target must stay inside the library.".to_string());
+                }
+            }
+            let (copied_size, copied_hash) = copy_file_with_hash(&source, &target)?;
+            created.push(target.clone());
+            if copied_size != asset.size || copied_hash != source_hash {
+                return Err(format!("AI proposal asset {} changed while copying.", asset.id));
+            }
+            imported.push(asset.target_path.clone());
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        for path in created.into_iter().rev() {
+            let _ = fs::remove_file(path);
+        }
+        return Err(error);
+    }
+    if !imported.is_empty() {
+        mark_library_initialized(&root)?;
+    }
+    Ok(imported)
+}
+
+fn validate_relative_asset_path(value: &str, require_entry_assets: bool) -> Result<(), String> {
+    let path = Path::new(value);
+    if value.contains('\\')
+        || path.is_absolute()
+        || path
+            .components()
+            .any(|component| !matches!(component, std::path::Component::Normal(_)))
+    {
+        return Err("AI proposal asset paths must be normalized relative paths.".to_string());
+    }
+    if require_entry_assets {
+        let components = path
+            .components()
+            .filter_map(|component| match component {
+                std::path::Component::Normal(value) => value.to_str(),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        if components.first().copied() != Some("entries")
+            || components.get(3).copied() != Some("assets")
+            || components.len() < 5
+        {
+            return Err(
+                "AI proposal targets must stay inside entries/<template>/<entry>/assets/."
+                    .to_string(),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn image_extension(path: &Path) -> Result<String, String> {
+    let ext = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(|value| value.to_ascii_lowercase())
+        .ok_or_else(|| "AI proposal assets must have an image extension.".to_string())?;
+    if !is_supported_image_extension(&ext) {
+        return Err(format!("Unsupported AI proposal image type: {ext}"));
+    }
+    Ok(ext)
 }
 
 #[tauri::command]
@@ -927,6 +1096,7 @@ pub fn run() {
             delete_template,
             import_template_icon,
             import_entry_images,
+            import_ai_proposal_assets,
             read_library_asset,
             read_external_files,
             save_entry,
@@ -2787,6 +2957,49 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn imports_hashed_ai_proposal_assets_inside_entry_scope() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("test timestamp should resolve")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("apwiki-ai-assets-{stamp}"));
+        let proposal_root = std::env::temp_dir().join(format!("apwiki-ai-proposal-{stamp}"));
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&proposal_root);
+        fs::create_dir_all(proposal_root.join("assets"))
+            .expect("proposal assets should be created");
+        fs::write(proposal_root.join("proposal.json"), "{}")
+            .expect("proposal should be created");
+        let source = proposal_root.join("assets").join("idle.png");
+        fs::write(&source, [137u8, 80, 78, 71, 1, 2, 3])
+            .expect("proposal frame should be created");
+        let (size, sha256) = hash_file(&source).expect("proposal frame should hash");
+        let target_path = "entries/actor/entity/assets/StateMachine/idle.png";
+        let imported = import_ai_proposal_assets(
+            root.to_string_lossy().to_string(),
+            proposal_root.join("proposal.json").to_string_lossy().to_string(),
+            vec![AiProposalAssetImport {
+                id: "idle-frame".to_string(),
+                entry_id: "entity".to_string(),
+                source_path: "assets/idle.png".to_string(),
+                target_path: target_path.to_string(),
+                sha256,
+                size,
+            }],
+        )
+        .expect("proposal frame should import");
+        assert_eq!(imported, vec![target_path.to_string()]);
+        assert_eq!(
+            fs::read(root.join(target_path)).expect("imported frame should exist"),
+            [137u8, 80, 78, 71, 1, 2, 3]
+        );
+        assert!(validate_relative_asset_path("../escape.png", false).is_err());
+        assert!(validate_relative_asset_path("assets/outside.png", true).is_err());
+        fs::remove_dir_all(root).expect("test library should be cleaned");
+        fs::remove_dir_all(proposal_root).expect("test proposal should be cleaned");
+    }
 
     #[test]
     fn saves_loads_and_exports_library_files() {

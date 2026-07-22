@@ -1,14 +1,24 @@
 import { normalizeRichImageValue } from "./richImage";
+import {
+  formatStateMachineAsMarkdown,
+  normalizeStateMachineValue,
+  stateMachineHasContent,
+} from "./stateMachine";
 import { normalizeTileSizeValue } from "./tileSize";
-import type { RichImageValue, TileSizeValue } from "./types";
+import type {
+  RichImageValue,
+  StateMachineValue,
+  TileSizeValue,
+} from "./types";
 
 export type MarkdownRichImageSegment =
   | { type: "markdown"; content: string }
   | { type: "richImage"; alt: string; value: RichImageValue }
+  | { type: "stateMachine"; value: StateMachineValue }
   | { type: "tileSize"; value: TileSizeValue };
 
 const customBlockPattern =
-  /^[ \t]*:::\s*(ap-rich-image|rich-image|富图片|ap-tile-size|tile-size|瓦片尺寸)\s*\r?\n([\s\S]*?)\r?\n[ \t]*:::\s*$/gm;
+  /^[ \t]*:::\s*([^\r\n]+)\s*\r?\n([\s\S]*?)\r?\n[ \t]*:::\s*$/gm;
 
 export function parseRichImageMarkdown(markdown: string) {
   const segments: MarkdownRichImageSegment[] = [];
@@ -17,16 +27,11 @@ export function parseRichImageMarkdown(markdown: string) {
   for (const match of markdown.matchAll(customBlockPattern)) {
     const index = match.index ?? 0;
     const before = markdown.slice(cursor, index);
-    if (before) {
-      segments.push({ type: "markdown", content: before });
-    }
+    if (before) segments.push({ type: "markdown", content: before });
 
-    const parsed = parseCustomBlock(match[1], match[2]);
-    if (parsed) {
-      segments.push(parsed);
-    } else {
-      segments.push({ type: "markdown", content: match[0] });
-    }
+    const parsed = parseCustomBlock(match[1].trim(), match[2]);
+    if (parsed) segments.push(parsed);
+    else segments.push({ type: "markdown", content: match[0] });
     cursor = index + match[0].length;
   }
 
@@ -34,8 +39,24 @@ export function parseRichImageMarkdown(markdown: string) {
   if (after || segments.length === 0) {
     segments.push({ type: "markdown", content: after });
   }
-
   return segments;
+}
+
+export function stateMachineBlocksToMarkdown(markdown: string) {
+  return markdown.replace(customBlockPattern, (block, blockType, value) => {
+    if (
+      !["ap-state-machine", "state-machine", "状态机"].includes(
+        String(blockType).trim(),
+      )
+    ) {
+      return block;
+    }
+    try {
+      return formatStateMachineAsMarkdown(JSON.parse(stripCodeFence(String(value).trim()))) || block;
+    } catch {
+      return block;
+    }
+  });
 }
 
 function parseCustomBlock(
@@ -49,7 +70,34 @@ function parseCustomBlock(
   ) {
     return parseTileSizeBlock(value);
   }
-  return parseRichImageBlock(value);
+  if (
+    blockType === "ap-state-machine" ||
+    blockType === "state-machine" ||
+    blockType === "状态机"
+  ) {
+    return parseStateMachineBlock(value);
+  }
+  if (
+    blockType === "ap-rich-image" ||
+    blockType === "rich-image" ||
+    blockType === "富图片"
+  ) {
+    return parseRichImageBlock(value);
+  }
+  return undefined;
+}
+
+function parseStateMachineBlock(value: string): MarkdownRichImageSegment | undefined {
+  try {
+    const machine = normalizeStateMachineValue(
+      JSON.parse(stripCodeFence(value.trim())),
+    );
+    return stateMachineHasContent(machine)
+      ? { type: "stateMachine", value: machine }
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function parseRichImageBlock(value: string): MarkdownRichImageSegment | undefined {
@@ -59,7 +107,7 @@ function parseRichImageBlock(value: string): MarkdownRichImageSegment | undefine
     if (!richImage.frames.length) return undefined;
     return {
       type: "richImage",
-      alt: typeof parsed.alt === "string" ? parsed.alt : "富图片",
+      alt: typeof parsed.alt === "string" ? parsed.alt : "Image",
       value: richImage,
     };
   } catch {
@@ -102,7 +150,7 @@ function parseTileSizeText(value: string): TileSizeValue | undefined {
   for (const match of value.matchAll(
     /(up|top|right|down|bottom|left|[urdl]|上|右|下|左)\s*[:：=]?\s*(-?\d+(?:\.\d+)?)/giu,
   )) {
-    const key = keyMap[match[1].toLowerCase()] ?? keyMap[match[1]];
+    const key = keyMap[match[1].toLowerCase()];
     if (key) parts[key] = Number(match[2]);
   }
 
@@ -114,7 +162,6 @@ function parseTileSizeText(value: string): TileSizeValue | undefined {
   ) {
     return undefined;
   }
-
   return normalizeTileSizeValue(parts);
 }
 

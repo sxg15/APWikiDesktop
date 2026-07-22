@@ -186,6 +186,41 @@ test("parses a new knowledge template and dependent entry", () => {
   );
 });
 
+test("parses schema v2 assets and rejects targets outside the proposed entry", () => {
+  const value = packageValue();
+  value.schemaVersion = 2;
+  value.assets = [{
+    id: "idle-frame",
+    entryId: "entry-bool",
+    sourcePath: "assets/idle.png",
+    targetPath: "entries/glossary/entry-bool/assets/StateMachine/idle.png",
+    sha256: "a".repeat(64),
+    size: 128,
+  }];
+  const review = parseAiProposalReview(
+    value,
+    "proposal.json",
+    [template],
+    [entry],
+    { schemaVersion: 1, rules: [] },
+  );
+  assert.equal(review.assets.length, 1);
+  assert.equal(review.assets[0].entryId, "entry-bool");
+
+  value.assets[0].targetPath = "entries/glossary/other/assets/idle.png";
+  assert.throws(
+    () =>
+      parseAiProposalReview(
+        value,
+        "proposal.json",
+        [template],
+        [entry],
+        { schemaVersion: 1, rules: [] },
+      ),
+    /assets 目录/,
+  );
+});
+
 test("detects edits made after a proposal was imported", () => {
   const review = parseAiProposalReview(
     packageValue(),

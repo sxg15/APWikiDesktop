@@ -35,6 +35,17 @@ export interface AiProposalReview {
   createdAt: string;
   importedAt: string;
   items: AiProposalReviewItem[];
+  assets: AiProposalAsset[];
+  sourcePath?: string;
+}
+
+export interface AiProposalAsset {
+  id: string;
+  entryId: string;
+  sourcePath: string;
+  targetPath: string;
+  sha256: string;
+  size: number;
 }
 
 const templatePatchKeys = new Set([
@@ -71,6 +82,7 @@ const fieldTypes = new Set([
   "richImage",
   "image",
   "frameSequence",
+  "stateMachine",
   "tileSize",
   "markdown",
 ]);
@@ -83,7 +95,9 @@ export function parseAiProposalReview(
   navigationLinks: NavigationLinksFile,
 ): AiProposalReview {
   const root = record(value, "AI 提案必须是 JSON 对象。");
-  if (root.schemaVersion !== 1) throw new Error("AI 提案 schemaVersion 必须为 1。");
+  if (root.schemaVersion !== 1 && root.schemaVersion !== 2) {
+    throw new Error("AI 提案 schemaVersion 必须是 1 或 2。");
+  }
   const proposalType = requiredString(root.proposalType, "AI 提案缺少 proposalType。");
   const createdAt = requiredString(root.createdAt, "AI 提案缺少 createdAt。");
   const items: AiProposalReviewItem[] = [];
@@ -110,6 +124,12 @@ export function parseAiProposalReview(
   }
 
   if (!items.length) throw new Error("AI 提案没有可审核的模板、条目或导航内容。");
+  if (root.schemaVersion === 1 && root.assets !== undefined) {
+    throw new Error("带附件的 AI 提案必须使用 schemaVersion 2。");
+  }
+  const assets = root.schemaVersion === 2
+    ? parseProposalAssets(root.assets, items)
+    : [];
   const importedAt = new Date().toISOString();
   return {
     id: `${proposalType}-${createdAt}`.replace(/[^A-Za-z0-9._-]+/g, "-"),
@@ -118,7 +138,68 @@ export function parseAiProposalReview(
     createdAt,
     importedAt,
     items,
+    assets,
   };
+}
+
+function parseProposalAssets(
+  value: unknown,
+  items: AiProposalReviewItem[],
+): AiProposalAsset[] {
+  const result: AiProposalAsset[] = [];
+  const ids = new Set<string>();
+  const targets = new Set<string>();
+  for (const item of array(value ?? [], "assets 必须是数组。")) {
+    const asset = record(item, "每个 AI 提案附件必须是对象。");
+    const id = requiredId(asset.id, "AI 提案附件缺少有效 id。");
+    if (ids.has(id)) throw new Error(`AI 提案附件 id 重复：${id}`);
+    ids.add(id);
+    const entryId = requiredId(asset.entryId, `附件 ${id} 缺少有效 entryId。`);
+    const entryItem = items.find(
+      (candidate) => candidate.kind === "entry" && candidate.targetId === entryId,
+    );
+    if (!entryItem?.proposedEntry) {
+      throw new Error(`附件 ${id} 没有对应的条目提案：${entryId}`);
+    }
+    const sourcePath = safeProposalRelativePath(
+      asset.sourcePath,
+      `附件 ${id} 的 sourcePath 无效。`,
+    );
+    const targetPath = safeProposalRelativePath(
+      asset.targetPath,
+      `附件 ${id} 的 targetPath 无效。`,
+    );
+    const expectedPrefix = `entries/${entryItem.proposedEntry.templateId}/${entryId}/assets/`;
+    if (!targetPath.startsWith(expectedPrefix)) {
+      throw new Error(`附件 ${id} 的 targetPath 必须位于对应条目的 assets 目录。`);
+    }
+    if (targets.has(targetPath)) {
+      throw new Error(`AI 提案附件目标路径重复：${targetPath}`);
+    }
+    targets.add(targetPath);
+    const sha256 = requiredString(asset.sha256, `附件 ${id} 缺少 sha256。`).toLowerCase();
+    if (!/^[a-f0-9]{64}$/.test(sha256)) {
+      throw new Error(`附件 ${id} 的 sha256 无效。`);
+    }
+    const size = Number(asset.size);
+    if (!Number.isSafeInteger(size) || size <= 0 || size > 20 * 1024 * 1024) {
+      throw new Error(`附件 ${id} 的 size 必须在 1 到 20 MB 之间。`);
+    }
+    result.push({ id, entryId, sourcePath, targetPath, sha256, size });
+  }
+  return result;
+}
+
+function safeProposalRelativePath(value: unknown, message: string) {
+  const normalized = requiredString(value, message).replace(/\\/g, "/");
+  if (
+    normalized.startsWith("/") ||
+    /^[A-Za-z]:\//.test(normalized) ||
+    normalized.split("/").some((part) => !part || part === "." || part === "..")
+  ) {
+    throw new Error(message);
+  }
+  return normalized;
 }
 
 export function aiProposalItemConflict(

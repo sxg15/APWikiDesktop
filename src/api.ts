@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
+import type { AiProposalAsset } from "./aiProposals";
 import type {
   AppSettings,
   AuthSession,
@@ -398,10 +399,30 @@ export async function chooseAiProposalFile() {
     if (!file) return undefined;
     return {
       fileName: file.fileName,
+      sourcePath: selected,
       text: new TextDecoder().decode(base64ToBytes(file.contentBase64)),
     };
   }
   return readBrowserTextFile();
+}
+
+export async function importAiProposalAssets(
+  libraryDir: string,
+  proposalPath: string,
+  assets: AiProposalAsset[],
+) {
+  if (!assets.length) return [];
+  if (isRemoteMode()) {
+    throw new Error("AI 提案附件导入仅支持本地资料库。");
+  }
+  if (!isTauri()) {
+    throw new Error("AI 提案附件导入需要桌面版应用。");
+  }
+  return invoke<string[]>("import_ai_proposal_assets", {
+    assets,
+    libraryDir,
+    proposalPath,
+  });
 }
 
 export async function listLocalBackups(

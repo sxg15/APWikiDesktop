@@ -4954,6 +4954,750 @@ textarea {
   font-size: 18px;
 }
 
+.state-machine-form-field {
+  container-type: inline-size;
+}
+
+.state-machine-view {
+  width: 100%;
+  flex: 0 0 auto;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: #fbfcfc;
+  container-type: inline-size;
+}
+
+.markdown-preview .state-machine-view img {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.state-machine-empty {
+  min-height: 96px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius);
+  color: var(--muted);
+  background: #fbfcfc;
+}
+
+.state-machine-empty button,
+.state-machine-edit-actions button {
+  min-height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 0 10px;
+}
+
+.state-machine-toolbar {
+  min-height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.state-machine-counts,
+.state-machine-edit-actions,
+.state-machine-edit-actions label {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.state-machine-counts strong {
+  font-size: 13px;
+}
+
+.state-machine-counts > span {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.state-machine-counts .state-machine-warning-count {
+  color: var(--warn);
+}
+
+.state-machine-edit-actions label {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.state-machine-edit-actions select {
+  min-width: 116px;
+  height: 32px;
+  padding: 0 28px 0 8px;
+}
+
+.state-machine-warning-strip {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 9px 12px;
+  border-bottom: 1px solid #ecd8b6;
+  color: #6f4913;
+  background: #fff9ed;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.state-machine-warning-strip > svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+.state-machine-warning-strip div {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.state-machine-canvas-scroll {
+  width: 100%;
+  min-height: 260px;
+  overflow: auto;
+  background-color: #f6f8f8;
+  background-image:
+    linear-gradient(#e8edef 1px, transparent 1px),
+    linear-gradient(90deg, #e8edef 1px, transparent 1px);
+  background-size: 20px 20px;
+  scrollbar-gutter: stable;
+}
+
+.state-machine-canvas {
+  position: relative;
+  min-width: 100%;
+}
+
+.state-machine-edges {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.state-machine-edges marker path {
+  fill: #6e8085;
+}
+
+.state-machine-edge {
+  fill: none;
+  stroke: #708287;
+  stroke-width: 2;
+  opacity: 0.9;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+
+.state-machine-edge.type-default {
+  stroke: var(--success);
+  stroke-width: 2.5;
+}
+
+.state-machine-edge.type-force,
+.state-machine-edge.type-event {
+  stroke: #956018;
+}
+
+.state-machine-edge.type-risk {
+  stroke: var(--danger);
+  stroke-dasharray: 6 4;
+}
+
+.state-machine-edge.type-internal {
+  stroke: #7a668f;
+  stroke-dasharray: 4 3;
+}
+
+.state-machine-edge.type-terminal {
+  stroke: #525f63;
+}
+
+.state-machine-edge.selected {
+  stroke: var(--accent-dark);
+  stroke-width: 4;
+  opacity: 1;
+}
+
+.state-machine-edge.muted {
+  opacity: 0.14;
+}
+
+.state-machine-edge-hit.muted {
+  stroke-width: 10;
+}
+
+.state-machine-edge-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 16;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+
+.state-machine-edge-hit:focus {
+  outline: none;
+  stroke: rgba(15, 124, 131, 0.18);
+}
+
+.state-machine-node {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 9px;
+  overflow: hidden;
+  border: 1px solid #bdc9cc;
+  border-radius: 6px;
+  box-shadow: 0 3px 9px rgba(26, 42, 47, 0.08);
+  text-align: left;
+  background: #ffffff;
+  z-index: 2;
+}
+
+.state-machine-node:hover:not(:disabled) {
+  border-color: #82999e;
+  background: #ffffff;
+}
+
+.state-machine-node.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(15, 124, 131, 0.14);
+}
+
+.state-machine-node.is-default {
+  border-left: 4px solid var(--success);
+}
+
+.state-machine-node.has-warning {
+  border-top-color: #c78930;
+}
+
+.state-machine-node > img,
+.state-machine-node > svg:first-child {
+  width: 38px;
+  height: 38px;
+  flex: 0 0 38px;
+  object-fit: contain;
+}
+
+.state-machine-node > span {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.state-machine-node strong,
+.state-machine-node small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  letter-spacing: 0;
+}
+
+.state-machine-node strong {
+  font-size: 13px;
+}
+
+.state-machine-node small {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.state-machine-node > svg:last-child {
+  flex: 0 0 auto;
+  margin-left: auto;
+  color: var(--warn);
+}
+
+.state-machine-node.kind-entry,
+.state-machine-node.kind-any,
+.state-machine-node.kind-terminal {
+  justify-content: center;
+  padding: 8px;
+  border-style: dashed;
+  box-shadow: none;
+  color: #42545a;
+  background: #eef2f3;
+  cursor: default;
+}
+
+.state-machine-node.kind-entry {
+  border-color: #6ea078;
+  color: #285d34;
+  background: #edf7ef;
+}
+
+.state-machine-node.kind-terminal {
+  border-color: #947070;
+  color: #6e3434;
+  background: #fbf0f0;
+}
+
+.state-machine-detail {
+  padding: 14px;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.state-machine-detail-heading,
+.state-machine-section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.state-machine-detail-heading > div {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.state-machine-detail-heading span,
+.state-machine-section-heading > span {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.state-machine-detail-heading strong {
+  font-size: 17px;
+  overflow-wrap: anywhere;
+}
+
+.state-machine-detail-heading p {
+  margin: 3px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.state-machine-detail-heading input {
+  min-width: 180px;
+  height: 36px;
+  padding: 0 9px;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.state-machine-detail-heading > button,
+.state-machine-section-heading button {
+  width: 30px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+
+.state-machine-summary-input {
+  min-height: 64px;
+  margin-top: 10px;
+  padding: 8px 10px;
+  resize: vertical;
+}
+
+.state-machine-detail-grid {
+  display: grid;
+  grid-template-columns: minmax(280px, 0.92fr) minmax(300px, 1.08fr);
+  gap: 18px;
+  margin-top: 14px;
+}
+
+.state-machine-animation-panel,
+.state-machine-behavior-panel,
+.state-machine-parameters {
+  min-width: 0;
+}
+
+.state-machine-section-heading {
+  min-height: 30px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.state-machine-section-heading strong {
+  font-size: 13px;
+}
+
+.state-machine-clip-tabs {
+  display: flex;
+  gap: 5px;
+  overflow-x: auto;
+  margin-bottom: 8px;
+  padding-bottom: 3px;
+}
+
+.state-machine-clip-tabs button {
+  min-width: 0;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 9px;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+.state-machine-clip-tabs button span {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.state-machine-clip-tabs button.selected {
+  border-color: var(--accent);
+  color: var(--accent-dark);
+  background: var(--accent-soft);
+}
+
+.state-animation-player {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #f1f4f4;
+}
+
+.state-animation-stage {
+  position: relative;
+  height: 188px;
+  overflow: hidden;
+  background-color: #e8edee;
+  background-image:
+    linear-gradient(45deg, #dce3e4 25%, transparent 25%),
+    linear-gradient(-45deg, #dce3e4 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #dce3e4 75%),
+    linear-gradient(-45deg, transparent 75%, #dce3e4 75%);
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+  background-size: 16px 16px;
+}
+
+.state-animation-stage::after {
+  content: "";
+  position: absolute;
+  left: 14%;
+  right: 14%;
+  bottom: 32%;
+  height: 1px;
+  background: rgba(62, 78, 83, 0.22);
+}
+
+.state-animation-stage img {
+  max-width: none;
+  image-rendering: pixelated;
+  z-index: 1;
+}
+
+.state-animation-stage > span {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.state-animation-controls {
+  min-height: 42px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 5px 8px;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.state-animation-controls button {
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+}
+
+.state-animation-controls .state-animation-play {
+  color: #ffffff;
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.state-animation-controls > span {
+  min-width: 48px;
+  margin-left: 5px;
+  color: var(--muted);
+  font-size: 11px;
+  text-align: center;
+}
+
+.state-animation-empty,
+.state-machine-detail-empty {
+  min-height: 76px;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  border: 1px dashed var(--line);
+  font-size: 12px;
+}
+
+.state-machine-action-list {
+  display: grid;
+  gap: 1px;
+  background: var(--line);
+}
+
+.state-machine-action {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 70px minmax(0, 1fr);
+  gap: 10px;
+  padding: 9px 0;
+  background: var(--panel);
+}
+
+.state-machine-action > span {
+  color: var(--accent-dark);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.state-machine-action > div {
+  min-width: 0;
+}
+
+.state-machine-action strong,
+.state-machine-action p,
+.state-machine-action small {
+  display: block;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.state-machine-action strong {
+  font-size: 12px;
+}
+
+.state-machine-action p {
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.state-machine-action small {
+  margin-top: 4px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.state-machine-parameters {
+  margin-top: 16px;
+}
+
+.state-machine-parameter-table {
+  display: grid;
+  border-top: 1px solid var(--line);
+}
+
+.state-machine-parameter-row {
+  display: grid;
+  grid-template-columns: minmax(110px, 0.7fr) 80px minmax(80px, 0.55fr) minmax(180px, 1.5fr);
+  gap: 10px;
+  align-items: center;
+  min-height: 42px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+
+.state-machine-parameter-row span {
+  color: var(--accent-dark);
+}
+
+.state-machine-parameter-row code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.state-machine-parameter-row p {
+  margin: 0;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.state-machine-action-editor,
+.state-machine-parameter-editor {
+  display: grid;
+  gap: 6px;
+  padding: 6px 0;
+  background: var(--panel);
+}
+
+.state-machine-action-editor {
+  grid-template-columns: 92px 100px minmax(130px, 1fr) 30px;
+}
+
+.state-machine-parameter-editor {
+  grid-template-columns: minmax(100px, 0.7fr) 90px 90px minmax(160px, 1.5fr) 30px;
+  border-bottom: 1px solid var(--line);
+}
+
+.state-machine-action-editor input,
+.state-machine-action-editor select,
+.state-machine-parameter-editor input {
+  height: 32px;
+  padding: 0 7px;
+  font-size: 12px;
+}
+
+.state-machine-action-editor button,
+.state-machine-parameter-editor button {
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  color: var(--danger);
+}
+
+.state-machine-state-warnings {
+  display: grid;
+  gap: 5px;
+  margin-top: 14px;
+  padding: 9px 10px;
+  color: #6f4913;
+  border-left: 3px solid #c78930;
+  background: #fff9ed;
+  font-size: 12px;
+}
+
+.state-machine-state-warnings > div {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+}
+
+.state-machine-sources {
+  margin-top: 12px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.state-machine-sources summary {
+  cursor: pointer;
+}
+
+.state-machine-sources > div {
+  display: grid;
+  grid-template-columns: 80px minmax(0, 1fr);
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.state-machine-sources code {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.state-machine-scope {
+  flex: 0 0 auto;
+  padding: 3px 7px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  color: #3c565b;
+  background: #f1f5f5;
+}
+
+.state-machine-scope.scope-local {
+  color: #725016;
+  border-color: #e6d2aa;
+  background: #fff8e9;
+}
+
+.state-machine-scope.scope-network {
+  color: #604778;
+  border-color: #d7c7e5;
+  background: #f7f1fb;
+}
+
+.state-machine-transition-condition {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border-left: 3px solid var(--accent);
+  line-height: 1.6;
+  background: var(--panel-soft);
+}
+
+.state-machine-transition-fields {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(120px, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.state-machine-transition-fields label {
+  display: grid;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.state-machine-transition-fields select {
+  height: 34px;
+  padding: 0 8px;
+}
+
+.state-machine-transition-editor > textarea {
+  min-height: 66px;
+  margin-top: 9px;
+  padding: 8px 10px;
+  resize: vertical;
+}
+
+@container (max-width: 700px) {
+  .state-machine-toolbar {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .state-machine-edit-actions {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .state-machine-detail-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .state-machine-parameter-row {
+    grid-template-columns: minmax(110px, 0.7fr) 72px minmax(70px, 0.5fr);
+  }
+
+  .state-machine-parameter-row p {
+    grid-column: 1 / -1;
+  }
+
+  .state-machine-action-editor,
+  .state-machine-parameter-editor,
+  .state-machine-transition-fields {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .state-machine-action-editor > input:nth-of-type(2),
+  .state-machine-parameter-editor > input:nth-of-type(4) {
+    grid-column: 1 / -1;
+  }
+}
+
 @media (max-width: 1180px) {
   body {
     min-width: 980px;

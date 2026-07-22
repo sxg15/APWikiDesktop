@@ -12,6 +12,7 @@ export type FieldType =
   | "richImage"
   | "image"
   | "frameSequence"
+  | "stateMachine"
   | "tileSize"
   | "markdown";
 
@@ -113,6 +114,110 @@ export interface KnowledgeEntry {
   createdAt: string;
   updatedAt: string;
   updatedBy?: string;
+}
+
+export type StateMachineSourceScope = "local" | "network" | "both";
+
+export interface StateMachineSourceRef {
+  label: string;
+  path: string;
+  symbol?: string;
+  line?: number;
+}
+
+export interface StateMachineAnimationFrame {
+  assetPath: string;
+  durationMs: number;
+  width?: number;
+  height?: number;
+  pivotX?: number;
+  pivotY?: number;
+}
+
+export interface StateMachineAnimationClip {
+  id: string;
+  label: string;
+  track: string;
+  frames: StateMachineAnimationFrame[];
+  sampleRate: number;
+  loop: boolean;
+  notes?: string;
+  sourceRefs?: StateMachineSourceRef[];
+}
+
+export type StateMachineActionPhase =
+  | "enter"
+  | "update"
+  | "fixedUpdate"
+  | "exit"
+  | "event";
+
+export interface StateMachineAction {
+  id: string;
+  phase: StateMachineActionPhase;
+  category: string;
+  summary: string;
+  details?: string;
+  sourceRefs?: StateMachineSourceRef[];
+}
+
+export interface StateMachineParameterEffect {
+  id: string;
+  parameter: string;
+  operation: string;
+  value?: string;
+  timing: StateMachineActionPhase;
+  description: string;
+  sourceRefs?: StateMachineSourceRef[];
+}
+
+export interface StateMachineState {
+  id: string;
+  label: string;
+  aliases?: string[];
+  summary?: string;
+  animations: StateMachineAnimationClip[];
+  actions: StateMachineAction[];
+  parameterEffects: StateMachineParameterEffect[];
+  sourceRefs?: StateMachineSourceRef[];
+}
+
+export type StateMachineTransitionType =
+  | "default"
+  | "condition"
+  | "event"
+  | "force"
+  | "internal"
+  | "terminal"
+  | "risk";
+
+export interface StateMachineTransition {
+  id: string;
+  from: string;
+  to: string;
+  label?: string;
+  condition: string;
+  type: StateMachineTransitionType;
+  scope: StateMachineSourceScope;
+  sourceRefs?: StateMachineSourceRef[];
+}
+
+export interface StateMachineWarning {
+  id: string;
+  severity: "info" | "warning" | "error";
+  title: string;
+  description: string;
+  stateIds?: string[];
+  transitionIds?: string[];
+  sourceRefs?: StateMachineSourceRef[];
+}
+
+export interface StateMachineValue {
+  version: 1;
+  defaultStateId: string;
+  states: StateMachineState[];
+  transitions: StateMachineTransition[];
+  warnings: StateMachineWarning[];
 }
 
 export interface KnowledgeEntryTranslation {

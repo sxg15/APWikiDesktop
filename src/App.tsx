@@ -72,6 +72,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { EntryNavigationBar } from "./EntryNavigationBar";
+import { StateMachineView } from "./StateMachineView";
 import {
   chooseExportFile,
   chooseExportDirectory,
@@ -88,6 +89,7 @@ import {
   getSettings,
   getRemoteUsers,
   importEntryImages,
+  importAiProposalAssets,
   importTemplateIcon,
   loadLibraryAsset,
   loadTemplateIcon,
@@ -177,7 +179,13 @@ import {
   richImageFrameDelay,
   richImageHasFrames,
 } from "./richImage";
-import { parseRichImageMarkdown } from "./richImageMarkdown";
+import {
+  parseRichImageMarkdown,
+  stateMachineBlocksToMarkdown,
+} from "./richImageMarkdown";
+import {
+  stateMachineHasContent,
+} from "./stateMachine";
 import {
   createNavigationRemarkPlugin,
   emptyNavigationLinks,
@@ -295,7 +303,9 @@ function storedAiProposalReview(value: string | null) {
   if (!value) return undefined;
   try {
     const parsed = JSON.parse(value) as AiProposalReview;
-    return parsed && Array.isArray(parsed.items) ? parsed : undefined;
+    return parsed && Array.isArray(parsed.items)
+      ? { ...parsed, assets: Array.isArray(parsed.assets) ? parsed.assets : [] }
+      : undefined;
   } catch {
     return undefined;
   }
@@ -365,6 +375,7 @@ function defaultAdvancedFilterState(): AdvancedEntryFilterState {
 }
 
 const fieldTypeLabels: Record<FieldType, string> = {
+  stateMachine: "状态机",
   text: "单行文本",
   textarea: "多行文本",
   number: "数字",
@@ -390,11 +401,13 @@ const fieldTypes: FieldType[] = [
   "tags",
   "parameterTable",
   "richImage",
+  "stateMachine",
   "tileSize",
   "markdown",
 ];
 const fieldsWithoutTextDefault = new Set<FieldType>([
   "parameterTable",
+  "stateMachine",
   "multiselect",
   "tags",
   "richImage",
@@ -867,6 +880,9 @@ function requiredMissing(field: FieldDefinition, value: unknown) {
   }
   if (field.type === "tileSize") {
     return !tileSizeHasCells(value);
+  }
+  if (field.type === "stateMachine") {
+    return !stateMachineHasContent(value);
   }
   if (Array.isArray(value)) return value.length === 0;
   if (typeof value === "boolean") return false;
@@ -2723,6 +2739,7 @@ export default function App() {
       entries,
       navigationLinks,
     );
+    review.sourcePath = "sourcePath" in file ? file.sourcePath : undefined;
     persistAiProposalReviewState(review);
     setAiProposalOpen(true);
     setStatus({
@@ -2772,6 +2789,7 @@ export default function App() {
   }
 
   async function applyAiProposalItem(
+    review: AiProposalReview,
     item: AiProposalReviewItem,
     updatedBy: string,
   ) {
@@ -2784,6 +2802,19 @@ export default function App() {
       return;
     }
     if (item.proposedEntry) {
+      const assets = review.assets.filter(
+        (asset) => asset.entryId === item.proposedEntry?.id,
+      );
+      if (assets.length) {
+        if (!review.sourcePath) {
+          throw new Error("AI 提案附件缺少原始 proposal.json 路径，请重新导入提案。");
+        }
+        await importAiProposalAssets(
+          libraryDir,
+          review.sourcePath,
+          assets,
+        );
+      }
       await saveEntry(libraryDir, {
         ...item.proposedEntry,
         updatedAt: resolvedAt,
@@ -2820,7 +2851,7 @@ export default function App() {
       .filter((candidate) => candidate.kind === "entry" && candidate.status === "applied")
       .map((candidate) => candidate.targetId);
     assertAiProposalDependencies(aiProposalReview, item, appliedEntryIds);
-    await applyAiProposalItem(item, updatedBy);
+    await applyAiProposalItem(aiProposalReview, item, updatedBy);
     persistAiProposalReviewState(
       updateAiProposalItemStatus(aiProposalReview, item.id, "applied"),
     );
@@ -2857,7 +2888,7 @@ export default function App() {
         const conflict = aiProposalItemConflict(item, templates, entries, navigationLinks);
         if (conflict) throw new Error(`${item.title}：${conflict}`);
         assertAiProposalDependencies(working, item, appliedEntryIds);
-        await applyAiProposalItem(item, updatedBy);
+        await applyAiProposalItem(working, item, updatedBy);
         if (item.kind === "entry") appliedEntryIds.add(item.targetId);
         working = updateAiProposalItemStatus(working, item.id, "applied");
       }
@@ -3534,11 +3565,13 @@ export default function App() {
           fallbackLanguage,
           selectedBaseTemplate,
         );
-        const markdown = renderMarkdownTemplate(
-          exportTemplate,
-          exportEntry,
-          language,
-          fallbackLanguage,
+        const markdown = stateMachineBlocksToMarkdown(
+          renderMarkdownTemplate(
+            exportTemplate,
+            exportEntry,
+            language,
+            fallbackLanguage,
+          ),
         );
         const fileName = exportFileName(
           entryTitle(exportTemplate, exportEntry),
@@ -8260,6 +8293,13 @@ function EntryEditor({
                 libraryDir={libraryDir}
                 value={segment.value}
               />
+            ) : segment.type === "stateMachine" ? (
+              <StateMachineView
+                entry={entry}
+                key={`state-machine-${index}`}
+                libraryDir={libraryDir}
+                value={segment.value}
+              />
             ) : segment.type === "tileSize" ? (
               <MarkdownTileSize
                 key={`tile-size-${index}`}
@@ -8626,6 +8666,21 @@ function FieldInput({
         onChange={onChange}
         value={Array.isArray(value) ? (value as ParameterRow[]) : []}
       />
+    );
+  }
+
+  if (field.type === "stateMachine") {
+    return (
+      <div className="form-field state-machine-form-field">
+        {label}
+        <StateMachineView
+          editable
+          entry={{ id: entryId, templateId }}
+          libraryDir={libraryDir}
+          onChange={onChange}
+          value={value}
+        />
+      </div>
     );
   }
 
