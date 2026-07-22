@@ -8,6 +8,7 @@ import {
   goBackInEntryTab,
   goForwardInEntryTab,
   navigateActiveEntryTab,
+  navigationChangesTemplate,
   normalizeEntryNavigationState,
   openEntryNavigationTab,
   pruneEntryNavigationState,
@@ -16,6 +17,11 @@ import {
 const a = { templateId: "type", entryId: "a" };
 const b = { templateId: "type", entryId: "b" };
 const c = { templateId: "other", entryId: "c" };
+
+test("only changes the active group when navigation crosses templates", () => {
+  assert.equal(navigationChangesTemplate("type", b), false);
+  assert.equal(navigationChangesTemplate("type", c), true);
+});
 
 test("keeps independent back and forward stacks for each tab", () => {
   let state = openEntryNavigationTab(emptyEntryNavigationState(), a, "tab-a", 1);

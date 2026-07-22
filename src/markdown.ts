@@ -2,6 +2,7 @@ import type {
   LanguageCode,
 } from "./i18n";
 import { defaultLanguage } from "./i18n";
+import { formatMultilineTextForMarkdown } from "./markdownText";
 import { fieldOptionsForTemplate } from "./options";
 import { isGroupField } from "./groups";
 import type {
@@ -217,6 +218,9 @@ function formatValue(
   if (field.type === "tileSize") return formatTileSize(value);
   if (field.type === "boolean") return value ? "是" : "否";
   if (value === null || value === undefined) return "";
+  if (field.type === "textarea") {
+    return formatMultilineTextForMarkdown(String(value));
+  }
   return String(value);
 }
 

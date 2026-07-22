@@ -119,6 +119,73 @@ test("parses template, entry, and navigation items into a review", () => {
   );
 });
 
+test("parses a new knowledge template and dependent entry", () => {
+  const createdAt = "2026-02-01T00:00:00.000Z";
+  const value = {
+    schemaVersion: 1,
+    proposalType: "actor-entity-review",
+    createdAt,
+    templateProposal: {
+      action: "create",
+      template: {
+        id: "actor-entity",
+        color: "#2563eb",
+        titleFieldId: "DisplayName",
+        descriptionFieldId: "Description",
+        createdAt,
+        updatedAt: createdAt,
+      },
+      zh: {
+        name: "行动实体",
+        description: "可在关卡中行动或交互的实体。",
+        fields: [
+          { id: "DisplayName", label: "显示名称", type: "text", required: true },
+          { id: "Description", label: "说明", type: "textarea", required: false },
+        ],
+        markdownTemplate: "# {{DisplayName}}\n\n{{Description}}",
+      },
+    },
+    entryProposals: [{
+      action: "create",
+      entry: {
+        id: "actor-entity-example",
+        templateId: "actor-entity",
+        groupIds: [],
+        createdAt,
+        updatedAt: createdAt,
+      },
+      zh: {
+        title: "示例实体",
+        values: { DisplayName: "示例实体", Description: "说明" },
+      },
+    }],
+  };
+
+  const review = parseAiProposalReview(
+    value,
+    "proposal.json",
+    [template],
+    [entry],
+    { schemaVersion: 1, rules: [] },
+  );
+  assert.equal(review.items[0].action, "create");
+  assert.equal(review.items[0].proposedTemplate.id, "actor-entity");
+  assert.equal(review.items[1].proposedEntry.templateId, "actor-entity");
+  assert.equal(
+    aiProposalItemConflict(review.items[0], [template], [entry], { schemaVersion: 1, rules: [] }),
+    undefined,
+  );
+  assert.match(
+    aiProposalItemConflict(
+      review.items[0],
+      [...[template], review.items[0].proposedTemplate],
+      [entry],
+      { schemaVersion: 1, rules: [] },
+    ),
+    /已经存在/,
+  );
+});
+
 test("detects edits made after a proposal was imported", () => {
   const review = parseAiProposalReview(
     packageValue(),

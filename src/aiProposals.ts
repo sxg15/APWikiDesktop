@@ -129,6 +129,9 @@ export function aiProposalItemConflict(
 ) {
   if (item.kind === "template") {
     const current = templates.find((template) => template.id === item.targetId);
+    if (item.action === "create") {
+      return current ? "同 ID 知识类型已经存在。" : undefined;
+    }
     if (!current) return "目标知识类型已不存在。";
     if (current.updatedAt !== item.baseUpdatedAt) return "知识类型在导入提案后已被修改。";
     return undefined;
@@ -178,27 +181,61 @@ function parseTemplateProposal(
   templates: KnowledgeTemplate[],
 ): AiProposalReviewItem {
   const proposal = record(value, "templateProposal 必须是对象。");
-  const templateId = requiredId(proposal.templateId, "模板提案缺少 templateId。");
+  const action = proposal.action ?? "update";
+  if (action !== "create" && action !== "update") {
+    throw new Error("知识类型提案 action 只能是 create 或 update。");
+  }
+  const createMetadata = action === "create"
+    ? record(proposal.template, "新建知识类型提案缺少 template 对象。")
+    : undefined;
+  const templateId = requiredId(
+    action === "create" ? createMetadata?.id : proposal.templateId,
+    action === "create" ? "新建知识类型提案缺少有效 id。" : "模板提案缺少 templateId。",
+  );
   const current = templates.find((template) => template.id === templateId);
-  if (!current) throw new Error(`模板提案目标不存在：${templateId}`);
-  const corePatch = record(proposal.corePatch ?? {}, "corePatch 必须是对象。");
-  const setPatch = record(corePatch.set ?? {}, "corePatch.set 必须是对象。");
-  const proposed = clone(current);
+  if (action === "create" && current) throw new Error(`新增知识类型 ID 已存在：${templateId}`);
+  if (action === "update" && !current) throw new Error(`模板提案目标不存在：${templateId}`);
 
-  for (const [key, patchValue] of Object.entries(setPatch)) {
-    if (!templatePatchKeys.has(key) && key !== "updatedAt") {
-      throw new Error(`模板共享字段不允许由 AI 提案修改：${key}`);
+  let proposed: KnowledgeTemplate;
+  if (action === "create") {
+    const metadata = createMetadata as Record<string, unknown>;
+    proposed = {
+      id: templateId,
+      name: "",
+      description: "",
+      color: requiredString(metadata.color, `新建知识类型 ${templateId} 缺少 color。`),
+      fields: [],
+      markdownTemplate: "",
+      createdAt: requiredString(metadata.createdAt, `新建知识类型 ${templateId} 缺少 createdAt。`),
+      updatedAt: requiredString(metadata.updatedAt, `新建知识类型 ${templateId} 缺少 updatedAt。`),
+    };
+    for (const [key, metadataValue] of Object.entries(metadata)) {
+      if (["id", "color", "createdAt", "updatedAt"].includes(key)) continue;
+      if (!templatePatchKeys.has(key) && key !== "syncVersion") {
+        throw new Error(`新建知识类型包含不允许的共享字段：${key}`);
+      }
+      (proposed as unknown as Record<string, unknown>)[key] = clone(metadataValue);
     }
-    if (key !== "updatedAt") (proposed as unknown as Record<string, unknown>)[key] = clone(patchValue);
-  }
-  for (const key of stringArray(corePatch.removeProperties)) {
-    if (!templatePatchKeys.has(key)) {
-      throw new Error(`模板共享字段不允许由 AI 提案移除：${key}`);
+  } else {
+    proposed = clone(current as KnowledgeTemplate);
+    const corePatch = record(proposal.corePatch ?? {}, "corePatch 必须是对象。");
+    const setPatch = record(corePatch.set ?? {}, "corePatch.set 必须是对象。");
+
+    for (const [key, patchValue] of Object.entries(setPatch)) {
+      if (!templatePatchKeys.has(key) && key !== "updatedAt") {
+        throw new Error(`模板共享字段不允许由 AI 提案修改：${key}`);
+      }
+      if (key !== "updatedAt") (proposed as unknown as Record<string, unknown>)[key] = clone(patchValue);
     }
-    delete (proposed as unknown as Record<string, unknown>)[key];
+    for (const key of stringArray(corePatch.removeProperties)) {
+      if (!templatePatchKeys.has(key)) {
+        throw new Error(`模板共享字段不允许由 AI 提案移除：${key}`);
+      }
+      delete (proposed as unknown as Record<string, unknown>)[key];
+    }
   }
 
-  const translations = { ...(current.translations ?? {}) };
+  const translations = { ...(current?.translations ?? {}) };
   for (const code of supportedLanguageCodes) {
     const payload = proposal[code];
     if (payload === undefined) continue;
@@ -218,12 +255,12 @@ function parseTemplateProposal(
   return {
     id: `template:${templateId}`,
     kind: "template",
-    action: "update",
+    action,
     status: "pending",
     title: zh.name,
     targetId: templateId,
-    baseUpdatedAt: current.updatedAt,
-    currentTemplate: clone(current),
+    baseUpdatedAt: current?.updatedAt,
+    currentTemplate: current ? clone(current) : undefined,
     proposedTemplate: proposed,
   };
 }

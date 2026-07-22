@@ -23,7 +23,9 @@
     "test:ai-proposals": "node --test src/aiProposals.test.mjs",
     "test:line-diff": "node --test src/lineDiff.test.mjs",
     "test:navigation-links": "node --test src/navigationLinks.test.mjs",
-    "test:entry-navigation": "node --test src/entryNavigation.test.mjs"
+    "test:entry-navigation": "node --test src/entryNavigation.test.mjs",
+    "test:icon-assets": "node --test src/iconAssetPreload.test.mjs",
+    "test:markdown-text": "node --test src/markdownText.test.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.9.0",

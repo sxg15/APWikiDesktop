@@ -237,6 +237,13 @@ export function sameEntryLocation(left: EntryLocation, right: EntryLocation) {
   return left.templateId === right.templateId && left.entryId === right.entryId;
 }
 
+export function navigationChangesTemplate(
+  currentTemplateId: string,
+  target: EntryLocation,
+) {
+  return currentTemplateId !== target.templateId;
+}
+
 function recordVisit(
   state: EntryNavigationState,
   location: EntryLocation,

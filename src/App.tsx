@@ -120,6 +120,7 @@ import {
   type AiProposalReviewItem,
 } from "./aiProposals";
 import { buildJsonSplitDiff, type SplitDiffCell } from "./lineDiff";
+import { buildIconAssetPreloadPlan } from "./iconAssetPreload";
 import {
   activateEntryNavigationTab,
   activeEntryLocation,
@@ -130,6 +131,7 @@ import {
   goBackInEntryTab,
   goForwardInEntryTab,
   navigateActiveEntryTab,
+  navigationChangesTemplate,
   normalizeEntryNavigationState,
   openEntryNavigationTab,
   pruneEntryNavigationState,
@@ -1960,6 +1962,32 @@ export default function App() {
     [currentLanguage, entries, fallbackLanguage, templates],
   );
 
+  const iconAssetPreloadPlan = useMemo(
+    () => {
+      const localizedTemplateById = new Map(
+        templates.map((template) => [
+          template.id,
+          localizeTemplate(template, currentLanguage, fallbackLanguage),
+        ]),
+      );
+      return buildIconAssetPreloadPlan({
+        templateIcons: templates.flatMap((template) =>
+          template.iconImage
+            ? [{ templateId: template.id, path: template.iconImage }]
+            : [],
+        ),
+        entryIcons: localizedEntries.flatMap((entry) => {
+          const template = localizedTemplateById.get(entry.templateId);
+          if (!template) return [];
+          return entryIconRichImage(template, entry).frames.map(
+            (path, frameIndex) => ({ entryId: entry.id, frameIndex, path }),
+          );
+        }),
+      });
+    },
+    [currentLanguage, fallbackLanguage, localizedEntries, templates],
+  );
+
   const selectedBaseEntry = useMemo(
     () => entries.find((entry) => entry.id === selectedEntryId),
     [entries, selectedEntryId],
@@ -2233,41 +2261,34 @@ export default function App() {
     const taskId = `asset-preload-${Date.now().toString(36)}`;
     const nextTemplateIcons: Record<string, string> = {};
     const nextEntryIcons: Record<string, string[]> = {};
-    const localizedTemplateById = new Map(
-      templates.map((template) => [
-        template.id,
-        localizeTemplate(template, currentLanguage, fallbackLanguage),
-      ]),
-    );
     type AssetJob =
       | { kind: "template"; templateId: string; path: string }
       | { kind: "entry"; entryId: string; frameIndex: number; path: string };
     const jobs: AssetJob[] = [];
-    for (const template of templates) {
-      if (!template.iconImage) continue;
-      if (/^(data:|blob:|https?:)/.test(template.iconImage)) {
-        nextTemplateIcons[template.id] = template.iconImage;
+    for (const asset of iconAssetPreloadPlan.templateIcons) {
+      if (/^(data:|blob:|https?:)/.test(asset.path)) {
+        nextTemplateIcons[asset.templateId] = asset.path;
       } else {
         jobs.push({
           kind: "template",
-          templateId: template.id,
-          path: template.iconImage,
+          templateId: asset.templateId,
+          path: asset.path,
         });
       }
     }
-    for (const entry of localizedEntries) {
-      const template = localizedTemplateById.get(entry.templateId);
-      if (!template) continue;
-      const richImage = entryIconRichImage(template, entry);
-      richImage.frames.forEach((path, frameIndex) => {
-        if (/^(data:|blob:|https?:)/.test(path)) {
-          const frames = nextEntryIcons[entry.id] ?? [];
-          frames[frameIndex] = path;
-          nextEntryIcons[entry.id] = frames;
-        } else {
-          jobs.push({ kind: "entry", entryId: entry.id, frameIndex, path });
-        }
-      });
+    for (const asset of iconAssetPreloadPlan.entryIcons) {
+      if (/^(data:|blob:|https?:)/.test(asset.path)) {
+        const frames = nextEntryIcons[asset.entryId] ?? [];
+        frames[asset.frameIndex] = asset.path;
+        nextEntryIcons[asset.entryId] = frames;
+      } else {
+        jobs.push({
+          kind: "entry",
+          entryId: asset.entryId,
+          frameIndex: asset.frameIndex,
+          path: asset.path,
+        });
+      }
     }
     setIconSources(nextTemplateIcons);
     setEntryIconSources(nextEntryIcons);
@@ -2368,12 +2389,9 @@ export default function App() {
       dismissProgressTask(taskId);
     };
   }, [
-    currentLanguage,
     dismissProgressTask,
-    fallbackLanguage,
+    iconAssetPreloadPlan.revision,
     libraryDir,
-    localizedEntries,
-    templates,
     updateProgressTask,
   ]);
 
@@ -3172,7 +3190,9 @@ export default function App() {
     setSelectedTemplateId(location.templateId);
     setSelectedEntryId(location.entryId);
     setEntryView("preview");
-    setSelectedGroup("");
+    if (navigationChangesTemplate(selectedTemplateId, location)) {
+      setSelectedGroup("");
+    }
     restoreAdvancedFiltersForTemplate(location.templateId);
   }
 
