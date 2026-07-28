@@ -1,4 +1,4 @@
-import { defaultLanguage, type LanguageCode } from "./i18n";
+import { defaultLanguage, type LanguageCode } from "./i18n.ts";
 import type {
   FieldDefinition,
   FieldOption,
@@ -8,6 +8,44 @@ import type {
 } from "./types";
 
 export const ungroupedGroupId = "__ungrouped__";
+
+export function groupOptionLevel(group: TemplateGroupOption): 1 | 2 {
+  return group.level === 2 ? 2 : 1;
+}
+
+export function groupOptionsAtLevel(
+  template: Pick<KnowledgeTemplate, "groupOptions">,
+  level: 1 | 2,
+) {
+  return (template.groupOptions ?? []).filter(
+    (group) => groupOptionLevel(group) === level,
+  );
+}
+
+export function groupOptionParentIds(group: TemplateGroupOption) {
+  return groupOptionLevel(group) === 2
+    ? [...new Set((group.parentIds ?? []).map(String).filter(Boolean))]
+    : [];
+}
+
+export function secondaryGroupOptionsForPrimary(
+  template: Pick<KnowledgeTemplate, "groupOptions">,
+  primaryId: string,
+) {
+  return groupOptionsAtLevel(template, 2).filter((group) => {
+    const parentIds = groupOptionParentIds(group);
+    return parentIds.length === 0 || parentIds.includes(primaryId);
+  });
+}
+
+export function entryHasGroupAtLevel(
+  template: Pick<KnowledgeTemplate, "groupOptions">,
+  entry: Pick<KnowledgeEntry, "groupIds">,
+  level: 1 | 2,
+) {
+  const ids = new Set(groupOptionsAtLevel(template, level).map((group) => group.id));
+  return (entry.groupIds ?? []).some((groupId) => ids.has(groupId));
+}
 
 export function isGroupField(field: FieldDefinition) {
   return field.id === "group" || field.id === "category";
@@ -40,7 +78,14 @@ export function normalizeTemplateGroups(
     });
   }
 
-  return groups;
+  const primaryIds = new Set(
+    groups.filter((group) => groupOptionLevel(group) === 1).map((group) => group.id),
+  );
+  return groups.map((group) => {
+    if (groupOptionLevel(group) !== 2 || !group.parentIds) return group;
+    const parentIds = groupOptionParentIds(group).filter((id) => primaryIds.has(id));
+    return parentIds.length ? { ...group, parentIds } : { ...group, parentIds: [] };
+  });
 }
 
 export function normalizeGroupOption(
@@ -51,6 +96,10 @@ export function normalizeGroupOption(
   return {
     id: safeGroupId(group.id || label, `group-${index + 1}`),
     label,
+    ...(group.level === 1 || group.level === 2 ? { level: group.level } : {}),
+    ...(group.level === 2 && group.parentIds
+      ? { parentIds: [...new Set(group.parentIds.map(String).filter(Boolean))] }
+      : {}),
     translations: normalizeTranslations(group.translations),
   };
 }

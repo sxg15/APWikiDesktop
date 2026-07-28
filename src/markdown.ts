@@ -122,8 +122,49 @@ export function renderMarkdownTemplate(
   language: LanguageCode = defaultLanguage,
   fallbackLanguage: LanguageCode = defaultLanguage,
 ) {
-  const markdownTemplate = generatedMarkdownTemplate(template);
   const visibleFields = template.fields.filter((field) => !isGroupField(field));
+  return renderMarkdownFields(
+    generatedMarkdownTemplate(template),
+    visibleFields,
+    template,
+    entry,
+    language,
+    fallbackLanguage,
+  );
+}
+
+export function renderMarkdownExport(
+  template: KnowledgeTemplate,
+  entry: KnowledgeEntry,
+  language: LanguageCode = defaultLanguage,
+  fallbackLanguage: LanguageCode = defaultLanguage,
+) {
+  const disabledFieldIds = new Set(template.exportDisabledFieldIds ?? []);
+  const allFields = template.fields.filter((field) => !isGroupField(field));
+  const visibleFields = allFields.filter(
+    (field) => !disabledFieldIds.has(field.id),
+  );
+  const titleField = preferredTitleField(allFields, template.titleFieldId);
+  const exportTitleField =
+    titleField && !disabledFieldIds.has(titleField.id) ? titleField : undefined;
+  return renderMarkdownFields(
+    generatedMarkdownTemplateForFields(visibleFields, exportTitleField, false),
+    visibleFields,
+    template,
+    entry,
+    language,
+    fallbackLanguage,
+  );
+}
+
+function renderMarkdownFields(
+  markdownTemplate: string,
+  visibleFields: FieldDefinition[],
+  template: KnowledgeTemplate,
+  entry: KnowledgeEntry,
+  language: LanguageCode,
+  fallbackLanguage: LanguageCode,
+) {
   const byId = new Map(visibleFields.map((field) => [field.id, field]));
   const byLabel = new Map(visibleFields.map((field) => [field.label, field]));
   const autoAppendFields = visibleFields.filter(isAutoAppendField);
@@ -165,11 +206,23 @@ export function renderMarkdownTemplate(
 
 export function generatedMarkdownTemplate(template: Pick<KnowledgeTemplate, "fields" | "titleFieldId">) {
   const fields = template.fields.filter((field) => !isGroupField(field));
-  const titleField =
-    fields.find((field) => field.id === template.titleFieldId) ??
-    fields.find((field) => field.type === "text") ??
-    fields[0];
-  const lines = [`# ${titleField ? fieldPlaceholder(titleField) : "{{title}}"}`];
+  return generatedMarkdownTemplateForFields(
+    fields,
+    preferredTitleField(fields, template.titleFieldId),
+    true,
+  );
+}
+
+function generatedMarkdownTemplateForFields(
+  fields: FieldDefinition[],
+  titleField: FieldDefinition | undefined,
+  includeFallbackTitle: boolean,
+) {
+  const lines = titleField
+    ? [`# ${fieldPlaceholder(titleField)}`]
+    : includeFallbackTitle
+      ? ["# {{title}}"]
+      : [];
 
   for (const field of fields) {
     lines.push("");
@@ -181,6 +234,14 @@ export function generatedMarkdownTemplate(template: Pick<KnowledgeTemplate, "fie
   }
 
   return lines.join("\n").trimEnd();
+}
+
+function preferredTitleField(fields: FieldDefinition[], titleFieldId?: string) {
+  return (
+    fields.find((field) => field.id === titleFieldId) ??
+    fields.find((field) => field.type === "text") ??
+    fields[0]
+  );
 }
 
 export function formatDate(value: string) {

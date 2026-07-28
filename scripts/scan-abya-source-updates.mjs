@@ -49,6 +49,10 @@ function main() {
   const entryIndex = loadEntryIndex(sourceConfig?.targets);
   const dependencyIndex = loadDependencyIndex(entryIndex);
   const files = collectTrackedFiles(sourceConfig?.targets);
+  const describedFiles = files.map((item) =>
+    describeFile(item, entryIndex, dependencyIndex),
+  );
+  deduplicateTileEntryMappings(describedFiles, entryIndex);
   const manifest = {
     schemaVersion: 1,
     sourceRoot,
@@ -56,7 +60,7 @@ function main() {
     ...(sourceConfig
       ? { scopeHash: sourceConfig.scopeHash, targets: sourceConfig.targets }
       : {}),
-    files: files.map((item) => describeFile(item, entryIndex, dependencyIndex)),
+    files: describedFiles,
   };
 
   if (!baseline || scopeChanged) {
@@ -442,6 +446,29 @@ function compareManifests(before, after) {
   return coalesceTileMoves(changes).sort((left, right) =>
     (left.after || left.before).path.localeCompare((right.after || right.before).path, "en"),
   );
+}
+
+function deduplicateTileEntryMappings(files, entryIndex) {
+  const recordsByEntryId = new Map();
+  for (const record of files) {
+    if (record.kind !== "tile") continue;
+    for (const entryId of record.entryIds) {
+      const records = recordsByEntryId.get(entryId) || [];
+      records.push(record);
+      recordsByEntryId.set(entryId, records);
+    }
+  }
+  for (const [entryId, records] of recordsByEntryId) {
+    if (records.length < 2) continue;
+    const assetPath = String(entryIndex.byId.get(entryId)?.values?.AssetPath || "").trim();
+    if (!assetPath) continue;
+    const exact = records.filter((record) => record.path === assetPath);
+    if (exact.length !== 1) continue;
+    for (const record of records) {
+      if (record === exact[0]) continue;
+      record.entryIds = record.entryIds.filter((candidate) => candidate !== entryId);
+    }
+  }
 }
 
 function coalesceTileMoves(changes) {

@@ -276,6 +276,50 @@ test("ignores Unity metadata and markdown while recognizing a pure tile move", (
   }
 });
 
+test("maps duplicate tile names only to the entry with the exact AssetPath", () => {
+  const root = mkdtempSync(join(tmpdir(), "apwiki-source-tile-duplicate-"));
+  const source = join(root, "UnityProject");
+  const library = join(root, "Library");
+  const exactPath = join(source, "Assets", "SO", "Tile", "CustomTile", "A", "Same.asset");
+  const duplicatePath = join(source, "Assets", "SO", "Tile", "CustomTile", "B", "Same.asset");
+  const entryDir = join(library, "entries", "tile", "tile-same");
+  try {
+    for (const asset of [exactPath, duplicatePath]) {
+      writeText(asset, [
+        "MonoBehaviour:",
+        "  m_Name: Same",
+        "  NameSpace: AbyaPB",
+        "  TileName: Same",
+        "",
+      ].join("\n"));
+    }
+    writeJson(join(library, ".apwiki-library.json"), { initialized: true });
+    writeJson(join(entryDir, "entry.json"), {
+      id: "tile-same",
+      templateId: "tile",
+      groupIds: [],
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+    writeJson(join(entryDir, "zh.json"), {
+      title: "Same",
+      values: {
+        Namespace: "AbyaPB",
+        name: "Same",
+        AssetPath: "Assets/SO/Tile/CustomTile/A/Same.asset",
+      },
+    });
+    const result = runScanner(source, library);
+    const manifest = readJson(join(dirname(result.runFile), "manifest.json"));
+    const exact = manifest.files.find((item) => item.path.endsWith("A/Same.asset"));
+    const duplicate = manifest.files.find((item) => item.path.endsWith("B/Same.asset"));
+    assert.deepEqual(exact.entryIds, ["tile-same"]);
+    assert.deepEqual(duplicate.entryIds, []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 function runScanner(source, library) {
   const output = execFileSync(
     process.execPath,

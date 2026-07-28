@@ -1,12 +1,16 @@
 import {
   AlertTriangle,
+  CircleCheck,
   CircleDot,
+  CircleHelp,
+  GitCompareArrows,
   Pause,
   Play,
   Plus,
   RotateCcw,
   SkipBack,
   SkipForward,
+  SearchX,
   Trash2,
 } from "lucide-react";
 import {
@@ -33,6 +37,8 @@ import type {
   StateMachineActionPhase,
   StateMachineAnimationClip,
   StateMachineAnimationFrame,
+  StateMachineComparison,
+  StateMachineComparisonStatus,
   StateMachineParameterEffect,
   StateMachineState,
   StateMachineTransition,
@@ -65,6 +71,13 @@ const transitionTypeLabels: Record<StateMachineTransition["type"], string> = {
   risk: "风险",
 };
 
+const comparisonStatusLabels: Record<StateMachineComparisonStatus, string> = {
+  match: "一致",
+  mismatch: "有差异",
+  unverified: "待确认",
+  missing: "未找到实现",
+};
+
 export function StateMachineView({
   editable = false,
   entry,
@@ -78,6 +91,7 @@ export function StateMachineView({
   const [selectedTransitionId, setSelectedTransitionId] = useState("");
   const markerId = `state-arrow-${useId().replace(/:/g, "")}`;
   const transitions = useMemo(() => withImplicitEntryTransition(machine), [machine]);
+  const comparisonCount = countComparisons(machine);
 
   useEffect(() => {
     if (machine.states.some((state) => state.id === selectedStateId)) return;
@@ -203,6 +217,12 @@ export function StateMachineView({
         <div className="state-machine-counts">
           <strong>{machine.states.length} 个状态</strong>
           <span>{machine.transitions.length} 条转换</span>
+          {comparisonCount > 0 && (
+            <span className="state-machine-comparison-count">
+              <GitCompareArrows size={14} />
+              {comparisonCount} 项策划对照
+            </span>
+          )}
           {machine.warnings.length > 0 && (
             <span className="state-machine-warning-count">
               <AlertTriangle size={14} />
@@ -253,6 +273,11 @@ export function StateMachineView({
         </div>
       )}
 
+      <ComparisonAnnotations
+        comparisons={machine.comparisons}
+        title="整体策划对照"
+      />
+
       <div className="state-machine-canvas-scroll">
         <div
           className="state-machine-canvas"
@@ -274,12 +299,18 @@ export function StateMachineView({
           />
           {layout.nodes.map((node) => {
             const state = machine.states.find((item) => item.id === node.id);
+            const comparisonStatus = state
+              ? mostSignificantComparison(stateComparisons(state))
+              : undefined;
             const nodeClassName = [
               "state-machine-node",
               `kind-${node.kind}`,
               node.id === selectedStateId && !selectedTransitionId ? "selected" : "",
               node.id === machine.defaultStateId ? "is-default" : "",
               warningStateIds.has(node.id) ? "has-warning" : "",
+              comparisonStatus && comparisonStatus !== "match"
+                ? `has-comparison comparison-${comparisonStatus}`
+                : "",
             ]
               .filter(Boolean)
               .join(" ");
@@ -327,6 +358,9 @@ export function StateMachineView({
                   </small>
                 </span>
                 {warningStateIds.has(state.id) && <AlertTriangle size={14} />}
+                {comparisonStatus && comparisonStatus !== "match" && (
+                  <ComparisonStatusIcon status={comparisonStatus} />
+                )}
               </button>
             );
           })}
@@ -427,6 +461,9 @@ function StateMachineEdges({
           `type-${transition.type}`,
           selected ? "selected" : "",
           muted ? "muted" : "",
+          mostSignificantComparison(transition.comparisons)
+            ? `comparison-${mostSignificantComparison(transition.comparisons)}`
+            : "",
         ]
           .filter(Boolean)
           .join(" ");
@@ -624,6 +661,8 @@ function StateDetail({
         />
       )}
 
+      <ComparisonAnnotations comparisons={state.comparisons} />
+
       <div className="state-machine-detail-grid">
         <section className="state-machine-animation-panel">
           <div className="state-machine-section-heading">
@@ -652,7 +691,10 @@ function StateDetail({
             </div>
           )}
           {selectedClip ? (
-            <StateAnimationPlayer clip={selectedClip} entry={entry} libraryDir={libraryDir} />
+            <div>
+              <StateAnimationPlayer clip={selectedClip} entry={entry} libraryDir={libraryDir} />
+              <ComparisonAnnotations comparisons={selectedClip.comparisons} />
+            </div>
           ) : (
             <div className="state-animation-empty">该状态没有关联动画</div>
           )}
@@ -670,28 +712,30 @@ function StateDetail({
           {state.actions.length ? (
             <div className="state-machine-action-list">
               {state.actions.map((action) =>
-                editable ? (
-                  <ActionEditor
-                    action={action}
-                    key={action.id}
-                    onDelete={() =>
-                      onUpdate({
-                        ...state,
-                        actions: state.actions.filter((item) => item.id !== action.id),
-                      })
-                    }
-                    onUpdate={updateAction}
-                  />
-                ) : (
-                  <div className="state-machine-action" key={action.id}>
-                    <span>{phaseLabels[action.phase]}</span>
-                    <div>
-                      <strong>{action.category}</strong>
-                      <p>{action.summary}</p>
-                      {action.details && <small>{action.details}</small>}
+                <div className="state-machine-action-group" key={action.id}>
+                  {editable ? (
+                    <ActionEditor
+                      action={action}
+                      onDelete={() =>
+                        onUpdate({
+                          ...state,
+                          actions: state.actions.filter((item) => item.id !== action.id),
+                        })
+                      }
+                      onUpdate={updateAction}
+                    />
+                  ) : (
+                    <div className="state-machine-action">
+                      <span>{phaseLabels[action.phase]}</span>
+                      <div>
+                        <strong>{action.category}</strong>
+                        <p>{action.summary}</p>
+                        {action.details && <small>{action.details}</small>}
+                      </div>
                     </div>
-                  </div>
-                ),
+                  )}
+                  <ComparisonAnnotations comparisons={action.comparisons} />
+                </div>,
               )}
             </div>
           ) : (
@@ -712,28 +756,30 @@ function StateDetail({
         {state.parameterEffects.length ? (
           <div className="state-machine-parameter-table">
             {state.parameterEffects.map((effect) =>
-              editable ? (
-                <ParameterEditor
-                  effect={effect}
-                  key={effect.id}
-                  onDelete={() =>
-                    onUpdate({
-                      ...state,
-                      parameterEffects: state.parameterEffects.filter(
-                        (item) => item.id !== effect.id,
-                      ),
-                    })
-                  }
-                  onUpdate={updateEffect}
-                />
-              ) : (
-                <div className="state-machine-parameter-row" key={effect.id}>
-                  <strong>{effect.parameter}</strong>
-                  <span>{effect.operation}</span>
-                  <code>{effect.value || "-"}</code>
-                  <p>{effect.description}</p>
-                </div>
-              ),
+              <div className="state-machine-parameter-group" key={effect.id}>
+                {editable ? (
+                  <ParameterEditor
+                    effect={effect}
+                    onDelete={() =>
+                      onUpdate({
+                        ...state,
+                        parameterEffects: state.parameterEffects.filter(
+                          (item) => item.id !== effect.id,
+                        ),
+                      })
+                    }
+                    onUpdate={updateEffect}
+                  />
+                ) : (
+                  <div className="state-machine-parameter-row">
+                    <strong>{effect.parameter}</strong>
+                    <span>{effect.operation}</span>
+                    <code>{effect.value || "-"}</code>
+                    <p>{effect.description}</p>
+                  </div>
+                )}
+                <ComparisonAnnotations comparisons={effect.comparisons} />
+              </div>,
             )}
           </div>
         ) : (
@@ -855,6 +901,7 @@ function TransitionDetail({
           value={transition.condition}
           onChange={(event) => onUpdate({ ...transition, condition: event.target.value })}
         />
+        <ComparisonAnnotations comparisons={transition.comparisons} />
       </div>
     );
   }
@@ -876,8 +923,92 @@ function TransitionDetail({
       <p className="state-machine-transition-condition">
         {transition.condition || "无附加条件"}
       </p>
+      <ComparisonAnnotations comparisons={transition.comparisons} />
       <SourceReferences refs={transition.sourceRefs} />
     </div>
+  );
+}
+
+function ComparisonAnnotations({
+  comparisons,
+  title,
+}: {
+  comparisons?: StateMachineComparison[];
+  title?: string;
+}) {
+  if (!comparisons?.length) return null;
+  return (
+    <section className="state-machine-comparisons">
+      {title && (
+        <div className="state-machine-comparison-heading">
+          <GitCompareArrows size={15} />
+          <strong>{title}</strong>
+        </div>
+      )}
+      {comparisons.map((comparison) => (
+        <div
+          className={`state-machine-comparison comparison-${comparison.status}`}
+          key={comparison.id}
+        >
+          <ComparisonStatusIcon status={comparison.status} />
+          <div>
+            <span className="state-machine-comparison-title">
+              <strong>{comparison.label}</strong>
+              <small>{comparisonStatusLabels[comparison.status]}</small>
+            </span>
+            <dl>
+              <div>
+                <dt>策划</dt>
+                <dd>{comparison.designValue}</dd>
+              </div>
+              {comparison.implementationValue && (
+                <div>
+                  <dt>实现</dt>
+                  <dd>{comparison.implementationValue}</dd>
+                </div>
+              )}
+            </dl>
+            {comparison.note && <p>{comparison.note}</p>}
+          </div>
+        </div>
+      ))}
+    </section>
+  );
+}
+
+function ComparisonStatusIcon({ status }: { status: StateMachineComparisonStatus }) {
+  if (status === "match") return <CircleCheck aria-label="策划一致" size={15} />;
+  if (status === "missing") return <SearchX aria-label="未找到实现" size={15} />;
+  if (status === "unverified") return <CircleHelp aria-label="待确认" size={15} />;
+  return <AlertTriangle aria-label="策划与实现有差异" size={15} />;
+}
+
+function stateComparisons(state: StateMachineState) {
+  return [
+    ...(state.comparisons ?? []),
+    ...state.animations.flatMap((clip) => clip.comparisons ?? []),
+    ...state.actions.flatMap((action) => action.comparisons ?? []),
+    ...state.parameterEffects.flatMap((effect) => effect.comparisons ?? []),
+  ];
+}
+
+function mostSignificantComparison(comparisons: StateMachineComparison[] | undefined) {
+  const statuses = new Set((comparisons ?? []).map((comparison) => comparison.status));
+  if (statuses.has("missing")) return "missing" as const;
+  if (statuses.has("mismatch")) return "mismatch" as const;
+  if (statuses.has("unverified")) return "unverified" as const;
+  if (statuses.has("match")) return "match" as const;
+  return undefined;
+}
+
+function countComparisons(machine: StateMachineValue) {
+  return (
+    (machine.comparisons?.length ?? 0) +
+    machine.states.reduce((total, state) => total + stateComparisons(state).length, 0) +
+    machine.transitions.reduce(
+      (total, transition) => total + (transition.comparisons?.length ?? 0),
+      0,
+    )
   );
 }
 

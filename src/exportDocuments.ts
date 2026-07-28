@@ -10,7 +10,12 @@ import {
 import { strToU8, zipSync } from "fflate";
 import { languageName, type LanguageCode } from "./i18n";
 import { loadLibraryAssetBytes } from "./api";
-import { entryGroupLabels, isGroupField, ungroupedGroupId } from "./groups";
+import {
+  entryGroupLabels,
+  entryHasGroupAtLevel,
+  isGroupField,
+  ungroupedGroupId,
+} from "./groups";
 import { localizeEntry, localizeTemplate } from "./localization";
 import { entryTitle } from "./markdown";
 import { fieldOptionsForTemplate } from "./options";
@@ -118,13 +123,17 @@ export function nextExportDisabledFieldIds(
 export function filterEntriesForExport(
   entries: KnowledgeEntry[],
   selectedGroupIds: string[],
+  template?: Pick<KnowledgeTemplate, "groupOptions">,
 ) {
   const selected = new Set(selectedGroupIds);
   if (!selected.size) return [];
   return entries.filter((entry) => {
     const groupIds = entry.groupIds ?? [];
-    if (!groupIds.length) return selected.has(ungroupedGroupId);
-    return groupIds.some((groupId) => selected.has(groupId));
+    const matchesKnownGroup = groupIds.some((groupId) => selected.has(groupId));
+    const isUngrouped = template
+      ? !entryHasGroupAtLevel(template, entry, 1)
+      : groupIds.length === 0;
+    return matchesKnownGroup || (isUngrouped && selected.has(ungroupedGroupId));
   });
 }
 
@@ -160,7 +169,11 @@ export async function buildDocxDocument(input: BuildDocxInput) {
     input.fallbackLanguage,
   );
   const fields = exportableFields(localizedTemplate, "docx");
-  const entries = filterEntriesForExport(input.entries, input.selectedGroupIds);
+  const entries = filterEntriesForExport(
+    input.entries,
+    input.selectedGroupIds,
+    input.template,
+  );
   const children: Paragraph[] = [
     new Paragraph({
       heading: HeadingLevel.TITLE,
@@ -244,7 +257,11 @@ function buildRows(
   fallbackLanguage: LanguageCode,
   fields: FieldDefinition[],
 ) {
-  const filteredEntries = filterEntriesForExport(entries, selectedGroupIds);
+  const filteredEntries = filterEntriesForExport(
+    entries,
+    selectedGroupIds,
+    baseTemplate,
+  );
   const header = ["知识标题", "分组", ...fields.map((field) => field.label)];
   const rows = [header];
   for (const baseEntry of filteredEntries) {

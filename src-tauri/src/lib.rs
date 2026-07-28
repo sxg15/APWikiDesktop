@@ -924,9 +924,10 @@ fn resolve_source_update_run_batch(
     run_id: String,
     action: String,
     resolved_at: String,
+    updated_by: Option<String>,
 ) -> Result<Value, String> {
     validate_id(&run_id)?;
-    if action != "abandon" && action != "ignore-all" {
+    if action != "apply-ready" && action != "abandon" && action != "ignore-all" {
         return Err(format!("Unsupported source-update batch action: {action}"));
     }
     let root = ensure_library(&library_dir)?;
@@ -938,7 +939,136 @@ fn resolve_source_update_run_batch(
         return Err("Only a reviewing change run can be resolved in batch.".to_string());
     }
 
-    if action == "ignore-all" {
+    if action == "apply-ready" {
+        let proposals = run
+            .get("proposals")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "Source-update run has no proposal array.".to_string())?;
+        let applicable_indices = proposals
+            .iter()
+            .enumerate()
+            .filter_map(|(index, proposal)| {
+                let pending = proposal.get("status").and_then(Value::as_str) == Some("pending");
+                let ready = proposal.get("aiStatus").and_then(Value::as_str) == Some("ready");
+                let change_type = proposal
+                    .get("changeType")
+                    .and_then(Value::as_str)
+                    .unwrap_or("modified");
+                let has_entry = proposal.get("proposedEntry").is_some_and(Value::is_object);
+                (pending && ready && (change_type == "removed" || change_type == "moved" || has_entry))
+                    .then_some(index)
+            })
+            .collect::<Vec<_>>();
+        if applicable_indices.is_empty() {
+            return Err("There are no ready source-update proposals to apply.".to_string());
+        }
+        let author = updated_by
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+
+        for index in &applicable_indices {
+            let proposal = &proposals[*index];
+            let change_type = proposal
+                .get("changeType")
+                .and_then(Value::as_str)
+                .unwrap_or("modified");
+            let base_updated_at = proposal.get("baseUpdatedAt").and_then(Value::as_str);
+            if change_type == "moved" {
+                continue;
+            }
+            if change_type == "removed" {
+                let current = proposal
+                    .get("currentEntry")
+                    .ok_or_else(|| "Removal proposal has no current entry.".to_string())?;
+                let entry_id = required_json_string(current, "id")?;
+                let template_id = required_json_string(current, "templateId")?;
+                verify_source_update_base(
+                    &root,
+                    &template_id,
+                    &entry_id,
+                    base_updated_at,
+                )?;
+                continue;
+            }
+            if author.is_none() {
+                return Err("Applying entry updates requires an editor name.".to_string());
+            }
+            let next_entry = proposal
+                .get("proposedEntry")
+                .ok_or_else(|| "Applying this proposal requires an entry.".to_string())?;
+            let entry_id = required_json_string(next_entry, "id")?;
+            let template_id = required_json_string(next_entry, "templateId")?;
+            if let Some(current) = proposal.get("currentEntry") {
+                let current_id = required_json_string(current, "id")?;
+                let current_template_id = required_json_string(current, "templateId")?;
+                if current_id != entry_id || current_template_id != template_id {
+                    return Err(
+                        "A source-update proposal cannot change stable entry identity."
+                            .to_string(),
+                    );
+                }
+            }
+            verify_source_update_base(&root, &template_id, &entry_id, base_updated_at)?;
+        }
+
+        for index in applicable_indices {
+            let proposal = run
+                .get("proposals")
+                .and_then(Value::as_array)
+                .and_then(|proposals| proposals.get(index))
+                .cloned()
+                .ok_or_else(|| "Source-update proposal disappeared during batch apply.".to_string())?;
+            let change_type = proposal
+                .get("changeType")
+                .and_then(Value::as_str)
+                .unwrap_or("modified");
+            let mut applied_entry = None;
+            if change_type == "removed" {
+                let current = proposal
+                    .get("currentEntry")
+                    .ok_or_else(|| "Removal proposal has no current entry.".to_string())?;
+                delete_entry(
+                    library_dir.clone(),
+                    required_json_string(current, "templateId")?,
+                    required_json_string(current, "id")?,
+                )?;
+            } else if change_type != "moved" {
+                let mut next_entry = proposal
+                    .get("proposedEntry")
+                    .cloned()
+                    .ok_or_else(|| "Applying this proposal requires an entry.".to_string())?;
+                let object = value_as_object_mut(&mut next_entry)?;
+                object.insert(
+                    "updatedAt".to_string(),
+                    Value::String(resolved_at.clone()),
+                );
+                if let Some(author) = author {
+                    object.insert(
+                        "updatedBy".to_string(),
+                        Value::String(author.to_string()),
+                    );
+                }
+                save_entry(library_dir.clone(), next_entry.clone())?;
+                applied_entry = Some(next_entry);
+            }
+            let proposals = run
+                .get_mut("proposals")
+                .and_then(Value::as_array_mut)
+                .ok_or_else(|| "Source-update run has no proposal array.".to_string())?;
+            let object = proposals[index]
+                .as_object_mut()
+                .ok_or_else(|| "Source-update proposal must be an object.".to_string())?;
+            object.insert("status".to_string(), Value::String("applied".to_string()));
+            object.insert(
+                "resolvedAt".to_string(),
+                Value::String(resolved_at.clone()),
+            );
+            if let Some(entry) = applied_entry {
+                object.insert("proposedEntry".to_string(), entry);
+            }
+        }
+    } else if action == "ignore-all" {
         promote_source_update_manifest(&root, &run_id, &run)?;
         let proposals = run
             .get_mut("proposals")
@@ -959,19 +1089,35 @@ fn resolve_source_update_run_batch(
         }
     }
 
+    let all_resolved = run
+        .get("proposals")
+        .and_then(Value::as_array)
+        .is_some_and(|proposals| {
+            proposals
+                .iter()
+                .all(|proposal| proposal.get("status").and_then(Value::as_str) != Some("pending"))
+        });
+    if action == "apply-ready" && all_resolved {
+        promote_source_update_manifest(&root, &run_id, &run)?;
+    }
+
     let object = value_as_object_mut(&mut run)?;
     object.insert(
         "status".to_string(),
         Value::String(
             if action == "abandon" {
                 "abandoned"
-            } else {
+            } else if action == "ignore-all" || all_resolved {
                 "completed"
+            } else {
+                "reviewing"
             }
             .to_string(),
         ),
     );
-    object.insert("completedAt".to_string(), Value::String(resolved_at));
+    if action == "abandon" || action == "ignore-all" || all_resolved {
+        object.insert("completedAt".to_string(), Value::String(resolved_at));
+    }
     write_json(&run_path, &run)?;
     Ok(run)
 }
@@ -3514,6 +3660,7 @@ mod tests {
             "run-abandon".to_string(),
             "abandon".to_string(),
             "2026-01-02T00:00:00.000Z".to_string(),
+            None,
         )
         .expect("review run should be abandoned");
         assert_eq!(abandoned["status"], "abandoned");
@@ -3527,6 +3674,7 @@ mod tests {
             "run-ignore".to_string(),
             "ignore-all".to_string(),
             "2026-01-03T00:00:00.000Z".to_string(),
+            None,
         )
         .expect("review run should be ignored");
         assert_eq!(ignored["status"], "completed");
@@ -3536,6 +3684,116 @@ mod tests {
         assert_eq!(baseline["marker"], "run-ignore");
 
         fs::remove_dir_all(root).expect("source batch test library should be cleaned");
+    }
+
+    #[test]
+    fn batch_applies_only_ready_source_updates_and_keeps_review_open() {
+        let root = std::env::temp_dir().join(format!(
+            "apwiki-source-apply-ready-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let library_dir = root.to_string_lossy().to_string();
+        let current = json!({
+            "id": "entry-ready",
+            "templateId": "tile",
+            "title": "旧瓦片",
+            "values": { "ID": 1 },
+            "groupIds": [],
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "updatedAt": "2026-01-01T00:00:00.000Z"
+        });
+        save_entry(library_dir.clone(), current.clone()).expect("entry should be saved");
+
+        let update_root = root.join("source-updates");
+        let run_dir = update_root.join("runs").join("run-apply-ready");
+        fs::create_dir_all(&run_dir).expect("run folder should be created");
+        write_json(&update_root.join("baseline.json"), &json!({ "marker": "old" }))
+            .expect("old baseline should be saved");
+        write_json(
+            &run_dir.join("manifest.json"),
+            &json!({ "marker": "run-apply-ready" }),
+        )
+        .expect("manifest should be saved");
+        write_json(
+            &run_dir.join("run.json"),
+            &json!({
+                "schemaVersion": 1,
+                "id": "run-apply-ready",
+                "runType": "changes",
+                "status": "reviewing",
+                "manifestFile": "manifest.json",
+                "createdAt": "2026-01-02T00:00:00.000Z",
+                "proposals": [
+                    {
+                        "id": "proposal-ready",
+                        "status": "pending",
+                        "aiStatus": "ready",
+                        "changeType": "modified",
+                        "baseUpdatedAt": "2026-01-01T00:00:00.000Z",
+                        "currentEntry": current,
+                        "proposedEntry": {
+                            "id": "entry-ready",
+                            "templateId": "tile",
+                            "title": "新瓦片",
+                            "values": { "ID": 2 },
+                            "groupIds": [],
+                            "createdAt": "2026-01-01T00:00:00.000Z",
+                            "updatedAt": "2026-01-01T00:00:00.000Z"
+                        }
+                    },
+                    {
+                        "id": "proposal-review",
+                        "status": "pending",
+                        "aiStatus": "needs-review",
+                        "changeType": "modified"
+                    }
+                ]
+            }),
+        )
+        .expect("run should be saved");
+
+        let resolved = resolve_source_update_run_batch(
+            library_dir.clone(),
+            "run-apply-ready".to_string(),
+            "apply-ready".to_string(),
+            "2026-01-03T00:00:00.000Z".to_string(),
+            Some("批量审核员".to_string()),
+        )
+        .expect("ready proposal should apply");
+        assert_eq!(resolved["status"], "reviewing");
+        assert_eq!(resolved["proposals"][0]["status"], "applied");
+        assert_eq!(resolved["proposals"][1]["status"], "pending");
+        assert!(resolved.get("completedAt").is_none());
+        let baseline: Value = read_json(&update_root.join("baseline.json"))
+            .expect("baseline should remain readable");
+        assert_eq!(baseline["marker"], "old");
+        let loaded = load_library_state(library_dir, None).expect("library should reload");
+        assert_eq!(loaded.entries[0]["title"], "新瓦片");
+        assert_eq!(loaded.entries[0]["values"]["ID"], 2);
+        assert_eq!(loaded.entries[0]["updatedBy"], "批量审核员");
+        assert_eq!(loaded.entries[0]["updatedAt"], "2026-01-03T00:00:00.000Z");
+
+        let mut remaining_ready = resolved;
+        remaining_ready["proposals"][1]["aiStatus"] = Value::String("ready".to_string());
+        remaining_ready["proposals"][1]["changeType"] = Value::String("moved".to_string());
+        write_json(&run_dir.join("run.json"), &remaining_ready)
+            .expect("remaining proposal should become ready");
+        let completed = resolve_source_update_run_batch(
+            root.to_string_lossy().to_string(),
+            "run-apply-ready".to_string(),
+            "apply-ready".to_string(),
+            "2026-01-04T00:00:00.000Z".to_string(),
+            None,
+        )
+        .expect("remaining ready proposal should apply");
+        assert_eq!(completed["status"], "completed");
+        assert_eq!(completed["proposals"][1]["status"], "applied");
+        let baseline: Value = read_json(&update_root.join("baseline.json"))
+            .expect("completed apply should promote the baseline");
+        assert_eq!(baseline["marker"], "run-apply-ready");
+
+        fs::remove_dir_all(root).expect("source apply-ready test library should be cleaned");
     }
 
     #[test]

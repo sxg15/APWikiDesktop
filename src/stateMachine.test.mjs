@@ -48,6 +48,27 @@ test("normalizes pseudo states and clamps animation metadata", () => {
   assert.equal(normalized.states[0].animations[0].frames[0].pivotY, 0);
 });
 
+test("normalizes design comparisons at their visual targets", () => {
+  const value = sampleMachine();
+  value.comparisons = [{
+    id: "health",
+    label: "生命值",
+    designValue: "5",
+    implementationValue: "HitCount=3",
+    status: "mismatch",
+  }];
+  value.states[0].comparisons = [{
+    id: "movement",
+    label: "移动",
+    designValue: "不移动",
+    implementationValue: "Velocity=0",
+    status: "unexpected",
+  }];
+  const normalized = normalizeStateMachineValue(value);
+  assert.equal(normalized.comparisons[0].status, "mismatch");
+  assert.equal(normalized.states[0].comparisons[0].status, "unverified");
+});
+
 test("drops malformed endpoints without breaking the remaining machine", () => {
   const value = sampleMachine();
   value.transitions.push({
@@ -81,4 +102,15 @@ test("formats a readable Markdown fallback", () => {
   assert.ok(exported.includes(machine.states[1].label));
   assert.ok(exported.includes(machine.transitions[1].condition));
   assert.ok(exported.includes(machine.states[0].animations[0].label));
+  const compared = structuredClone(machine);
+  compared.comparisons = [{
+    id: "health",
+    label: "生命值",
+    designValue: "5",
+    implementationValue: "HitCount=3",
+    status: "mismatch",
+  }];
+  const comparedExport = formatStateMachineAsMarkdown(compared);
+  assert.ok(comparedExport.includes("策划对照"));
+  assert.ok(comparedExport.includes("HitCount=3"));
 });

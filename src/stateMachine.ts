@@ -3,6 +3,8 @@ import type {
   StateMachineActionPhase,
   StateMachineAnimationClip,
   StateMachineAnimationFrame,
+  StateMachineComparison,
+  StateMachineComparisonStatus,
   StateMachineParameterEffect,
   StateMachineSourceRef,
   StateMachineSourceScope,
@@ -37,6 +39,12 @@ const sourceScopes = new Set<StateMachineSourceScope>([
   "local",
   "network",
   "both",
+]);
+const comparisonStatuses = new Set<StateMachineComparisonStatus>([
+  "match",
+  "mismatch",
+  "unverified",
+  "missing",
 ]);
 
 export interface StateMachineLayoutNode {
@@ -87,6 +95,7 @@ export function normalizeStateMachineValue(value: unknown): StateMachineValue {
     states: uniqueById(states),
     transitions: uniqueById(transitions),
     warnings: uniqueById(warnings),
+    comparisons: normalizeComparisons(source.comparisons),
   };
 }
 
@@ -118,12 +127,16 @@ export function formatStateMachineAsMarkdown(value: unknown) {
   };
   const lines = [
     `默认状态：${labelFor(machine.defaultStateId)}`,
-    "",
-    "### 状态",
   ];
+  if (machine.comparisons?.length) {
+    lines.push("", "### 整体策划对照", "");
+    appendComparisonLines(lines, machine.comparisons);
+  }
+  lines.push("", "### 状态");
   for (const state of machine.states) {
     lines.push("", `#### ${state.label}${state.id === machine.defaultStateId ? "（默认）" : ""}`);
     if (state.summary) lines.push("", state.summary);
+    appendComparisonLines(lines, state.comparisons);
     if (state.animations.length) {
       lines.push(
         "",
@@ -131,14 +144,19 @@ export function formatStateMachineAsMarkdown(value: unknown) {
           .map((clip) => `${clip.track}/${clip.label}（${clip.sampleRate} FPS，${clip.loop ? "循环" : "单次"}）`)
           .join("；")}`,
       );
+      for (const clip of state.animations) {
+        appendComparisonLines(lines, clip.comparisons, `动画 ${clip.label}`);
+      }
     }
     for (const action of state.actions) {
       lines.push(`- ${phaseLabelsForExport[action.phase]} · ${action.category}：${action.summary}`);
+      appendComparisonLines(lines, action.comparisons, `行为 ${action.category}`);
     }
     for (const effect of state.parameterEffects) {
       lines.push(
         `- 参数 ${effect.parameter}：${effect.operation}${effect.value ? ` ${effect.value}` : ""}；${effect.description}`,
       );
+      appendComparisonLines(lines, effect.comparisons, `参数 ${effect.parameter}`);
     }
   }
   if (machine.transitions.length) {
@@ -146,6 +164,11 @@ export function formatStateMachineAsMarkdown(value: unknown) {
     for (const transition of machine.transitions) {
       lines.push(
         `- ${labelFor(transition.from)} → ${labelFor(transition.to)}：${transition.condition || "无附加条件"}`,
+      );
+      appendComparisonLines(
+        lines,
+        transition.comparisons,
+        `转换 ${labelFor(transition.from)} → ${labelFor(transition.to)}`,
       );
     }
   }
@@ -273,6 +296,7 @@ function normalizeState(value: unknown): StateMachineState | undefined {
         .map(normalizeParameterEffect)
         .filter((effect): effect is StateMachineParameterEffect => Boolean(effect)),
     ),
+    comparisons: normalizeComparisons(source.comparisons),
     sourceRefs: normalizeSourceRefs(source.sourceRefs),
   };
 }
@@ -292,6 +316,7 @@ function normalizeAnimation(value: unknown): StateMachineAnimationClip | undefin
     sampleRate: clampNumber(source.sampleRate, 1, 60, 10),
     loop: source.loop !== false,
     notes: optionalText(source.notes),
+    comparisons: normalizeComparisons(source.comparisons),
     sourceRefs: normalizeSourceRefs(source.sourceRefs),
   };
 }
@@ -325,6 +350,7 @@ function normalizeAction(value: unknown): StateMachineAction | undefined {
     category: text(source.category) || "行为",
     summary: text(source.summary),
     details: optionalText(source.details),
+    comparisons: normalizeComparisons(source.comparisons),
     sourceRefs: normalizeSourceRefs(source.sourceRefs),
   };
 }
@@ -344,6 +370,7 @@ function normalizeParameterEffect(value: unknown): StateMachineParameterEffect |
     value: optionalText(source.value),
     timing: phase,
     description: text(source.description),
+    comparisons: normalizeComparisons(source.comparisons),
     sourceRefs: normalizeSourceRefs(source.sourceRefs),
   };
 }
@@ -373,8 +400,59 @@ function normalizeTransition(
     scope: sourceScopes.has(source.scope as StateMachineSourceScope)
       ? (source.scope as StateMachineSourceScope)
       : "both",
+    comparisons: normalizeComparisons(source.comparisons),
     sourceRefs: normalizeSourceRefs(source.sourceRefs),
   };
+}
+
+function normalizeComparisons(value: unknown): StateMachineComparison[] | undefined {
+  const comparisons = uniqueById(
+    array(value)
+      .map((item): StateMachineComparison | undefined => {
+        const source = record(item);
+        if (!source) return undefined;
+        const id = identifier(source.id);
+        const label = text(source.label);
+        const designValue = text(source.designValue);
+        if (!id || !label || !designValue) return undefined;
+        const requestedStatus = text(source.status) as StateMachineComparisonStatus;
+        return {
+          id,
+          label,
+          designValue,
+          implementationValue: optionalText(source.implementationValue),
+          status: comparisonStatuses.has(requestedStatus)
+            ? requestedStatus
+            : "unverified",
+          note: optionalText(source.note),
+          sourceRefs: normalizeSourceRefs(source.sourceRefs),
+        };
+      })
+      .filter((item): item is StateMachineComparison => Boolean(item)),
+  );
+  return comparisons.length ? comparisons : undefined;
+}
+
+function appendComparisonLines(
+  lines: string[],
+  comparisons: StateMachineComparison[] | undefined,
+  context?: string,
+) {
+  const statusLabels: Record<StateMachineComparisonStatus, string> = {
+    match: "一致",
+    mismatch: "有差异",
+    unverified: "待确认",
+    missing: "未找到实现",
+  };
+  for (const comparison of comparisons ?? []) {
+    const implementation = comparison.implementationValue
+      ? `；实现：${comparison.implementationValue}`
+      : "";
+    const note = comparison.note ? `；${comparison.note}` : "";
+    lines.push(
+      `- 策划对照${context ? ` · ${context}` : ""} · ${statusLabels[comparison.status]}：${comparison.label}（策划：${comparison.designValue}${implementation}${note}）`,
+    );
+  }
 }
 
 function normalizeWarning(value: unknown): StateMachineWarning | undefined {

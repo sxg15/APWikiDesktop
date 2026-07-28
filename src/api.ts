@@ -670,7 +670,8 @@ export async function resolveSourceUpdateProposal(
 export async function resolveSourceUpdateRunBatch(
   libraryDir: string,
   runId: string,
-  action: "abandon" | "ignore-all",
+  action: "apply-ready" | "abandon" | "ignore-all",
+  updatedBy?: string,
 ) {
   const resolvedAt = new Date().toISOString();
   if (runtimeAccess.mode === "remote") {
@@ -682,6 +683,7 @@ export async function resolveSourceUpdateRunBatch(
       libraryDir,
       resolvedAt,
       runId,
+      updatedBy,
     });
   }
   const runs = await loadSourceUpdateRuns(libraryDir);
@@ -689,19 +691,88 @@ export async function resolveSourceUpdateRunBatch(
   if (!run || run.runType !== "changes" || run.status !== "reviewing") {
     throw new Error("没有找到可处理的源更新批次。");
   }
-  const proposals =
-    action === "ignore-all"
-      ? run.proposals.map((proposal) =>
-          proposal.status === "pending"
-            ? { ...proposal, status: "ignored" as const, resolvedAt }
-            : proposal,
-        )
-      : run.proposals;
+  let proposals = run.proposals;
+  if (action === "apply-ready") {
+    const applicable = proposals.filter(
+      (proposal) =>
+        proposal.status === "pending" &&
+        proposal.aiStatus === "ready" &&
+        (["removed", "moved"].includes(proposal.changeType) || proposal.proposedEntry),
+    );
+    if (!applicable.length) throw new Error("当前没有已就绪且可应用的源更新。");
+    const library = await loadLibrary(libraryDir);
+    const entriesById = new Map(library.entries.map((entry) => [entry.id, entry]));
+    for (const proposal of applicable) {
+      if (proposal.changeType === "moved") continue;
+      if (proposal.changeType === "removed") {
+        if (!proposal.currentEntry) throw new Error(`${proposal.title}：删除方案没有对应条目。`);
+        const current = entriesById.get(proposal.currentEntry.id);
+        if (current?.updatedAt !== proposal.baseUpdatedAt) {
+          throw new Error(`${proposal.title}：条目在方案生成后发生变化，请重新生成方案。`);
+        }
+        continue;
+      }
+      const nextEntry = proposal.proposedEntry;
+      if (!nextEntry) throw new Error(`${proposal.title}：方案没有可应用的条目内容。`);
+      if (
+        proposal.currentEntry &&
+        (proposal.currentEntry.id !== nextEntry.id ||
+          proposal.currentEntry.templateId !== nextEntry.templateId)
+      ) {
+        throw new Error(`${proposal.title}：方案不能改变条目身份。`);
+      }
+      const current = entriesById.get(nextEntry.id);
+      if (current?.updatedAt !== proposal.baseUpdatedAt) {
+        throw new Error(`${proposal.title}：条目在方案生成后发生变化，请重新生成方案。`);
+      }
+    }
+    for (const proposal of applicable) {
+      if (proposal.changeType === "removed") {
+        await deleteEntry(
+          libraryDir,
+          proposal.currentEntry!.templateId,
+          proposal.currentEntry!.id,
+        );
+      } else if (proposal.changeType !== "moved") {
+        await saveEntry(libraryDir, {
+          ...proposal.proposedEntry!,
+          updatedAt: resolvedAt,
+          updatedBy,
+        });
+      }
+    }
+    const applicableIds = new Set(applicable.map((proposal) => proposal.id));
+    proposals = proposals.map((proposal) =>
+      applicableIds.has(proposal.id)
+        ? {
+            ...proposal,
+            proposedEntry:
+              proposal.proposedEntry && proposal.changeType !== "moved"
+                ? { ...proposal.proposedEntry, updatedAt: resolvedAt, updatedBy }
+                : proposal.proposedEntry,
+            status: "applied" as const,
+            resolvedAt,
+          }
+        : proposal,
+    );
+  } else if (action === "ignore-all") {
+    proposals = proposals.map((proposal) =>
+      proposal.status === "pending"
+        ? { ...proposal, status: "ignored" as const, resolvedAt }
+        : proposal,
+    );
+  }
+  const completed = proposals.every((proposal) => proposal.status !== "pending");
   return saveSourceUpdateRun(libraryDir, {
     ...run,
     proposals,
-    status: action === "abandon" ? "abandoned" : "completed",
-    completedAt: resolvedAt,
+    status:
+      action === "abandon"
+        ? "abandoned"
+        : completed
+          ? "completed"
+          : run.status,
+    completedAt: action === "abandon" || completed ? resolvedAt : run.completedAt,
   });
 }
 

@@ -48,6 +48,8 @@ export interface TemplateOptionSet {
 export interface TemplateGroupOption {
   id: string;
   label: string;
+  level?: 1 | 2;
+  parentIds?: string[];
   translations?: Partial<Record<LanguageCode, string>>;
 }
 
@@ -125,6 +127,22 @@ export interface StateMachineSourceRef {
   line?: number;
 }
 
+export type StateMachineComparisonStatus =
+  | "match"
+  | "mismatch"
+  | "unverified"
+  | "missing";
+
+export interface StateMachineComparison {
+  id: string;
+  label: string;
+  designValue: string;
+  implementationValue?: string;
+  status: StateMachineComparisonStatus;
+  note?: string;
+  sourceRefs?: StateMachineSourceRef[];
+}
+
 export interface StateMachineAnimationFrame {
   assetPath: string;
   durationMs: number;
@@ -142,6 +160,7 @@ export interface StateMachineAnimationClip {
   sampleRate: number;
   loop: boolean;
   notes?: string;
+  comparisons?: StateMachineComparison[];
   sourceRefs?: StateMachineSourceRef[];
 }
 
@@ -158,6 +177,7 @@ export interface StateMachineAction {
   category: string;
   summary: string;
   details?: string;
+  comparisons?: StateMachineComparison[];
   sourceRefs?: StateMachineSourceRef[];
 }
 
@@ -168,6 +188,7 @@ export interface StateMachineParameterEffect {
   value?: string;
   timing: StateMachineActionPhase;
   description: string;
+  comparisons?: StateMachineComparison[];
   sourceRefs?: StateMachineSourceRef[];
 }
 
@@ -179,6 +200,7 @@ export interface StateMachineState {
   animations: StateMachineAnimationClip[];
   actions: StateMachineAction[];
   parameterEffects: StateMachineParameterEffect[];
+  comparisons?: StateMachineComparison[];
   sourceRefs?: StateMachineSourceRef[];
 }
 
@@ -199,6 +221,7 @@ export interface StateMachineTransition {
   condition: string;
   type: StateMachineTransitionType;
   scope: StateMachineSourceScope;
+  comparisons?: StateMachineComparison[];
   sourceRefs?: StateMachineSourceRef[];
 }
 
@@ -218,6 +241,7 @@ export interface StateMachineValue {
   states: StateMachineState[];
   transitions: StateMachineTransition[];
   warnings: StateMachineWarning[];
+  comparisons?: StateMachineComparison[];
 }
 
 export interface KnowledgeEntryTranslation {

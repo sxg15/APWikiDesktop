@@ -162,6 +162,7 @@ import {
   entryTitle,
   formatDate,
   generatedMarkdownTemplate,
+  renderMarkdownExport,
   renderMarkdownTemplate,
   valuesFromTemplate,
 } from "./markdown";
@@ -206,14 +207,18 @@ import {
   type StructuredExportKind,
 } from "./exportDocuments";
 import {
+  entryHasGroupAtLevel,
   entryGroupLabels,
   groupOptionLabel,
+  groupOptionLevel,
+  groupOptionsAtLevel,
   groupOptionsAsFieldOptions,
   isGroupField,
   legacyGroupLabels,
   normalizeEntryGroupIds,
   normalizeGroupOption,
   normalizeTemplateGroups,
+  secondaryGroupOptionsForPrimary,
   ungroupedGroupId,
 } from "./groups";
 import {
@@ -893,9 +898,15 @@ function entryGroupIds(entry: KnowledgeEntry) {
   return Array.isArray(entry.groupIds) ? entry.groupIds.filter(Boolean) : [];
 }
 
-function entryMatchesGroup(entry: KnowledgeEntry, groupId: string) {
+function entryMatchesPrimaryGroup(
+  entry: KnowledgeEntry,
+  template: KnowledgeTemplate,
+  groupId: string,
+) {
   const groupIds = entryGroupIds(entry);
-  if (groupId === ungroupedGroupId) return groupIds.length === 0;
+  if (groupId === ungroupedGroupId) {
+    return !entryHasGroupAtLevel(template, entry, 1);
+  }
   return groupIds.includes(groupId);
 }
 
@@ -1679,6 +1690,7 @@ export default function App() {
     useState<TemplateExportDialogState>(null);
   const [query, setQuery] = useState("");
   const [selectedGroup, setSelectedGroup] = useState("");
+  const [selectedSecondaryGroup, setSelectedSecondaryGroup] = useState("");
   const [advancedFilterOpen, setAdvancedFilterOpen] = useState(false);
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
   const [advancedFilters, setAdvancedFilters] = useState<AdvancedEntryFilterState>(
@@ -2097,9 +2109,14 @@ export default function App() {
   const filteredEntries = useMemo(() => {
     const keyword = query.trim().toLowerCase();
     if (!selectedTemplate) return [];
-    const grouped = selectedGroup
-      ? templateEntries.filter((entry) => entryMatchesGroup(entry, selectedGroup))
+    const primaryGrouped = selectedGroup
+      ? templateEntries.filter((entry) =>
+          entryMatchesPrimaryGroup(entry, selectedTemplate, selectedGroup),
+        )
       : templateEntries;
+    const grouped = selectedSecondaryGroup
+      ? primaryGrouped.filter((entry) => entryGroupIds(entry).includes(selectedSecondaryGroup))
+      : primaryGrouped;
     const advancedFiltered = keyword
       ? grouped.filter((entry) => {
           const title = entryTitle(selectedTemplate, entry).toLowerCase();
@@ -2133,42 +2150,73 @@ export default function App() {
     fallbackLanguage,
     query,
     selectedGroup,
+    selectedSecondaryGroup,
     selectedTemplate,
     templateEntries,
   ]);
 
   const groupRows = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const group of selectedTemplate?.groupOptions ?? []) {
-      counts.set(group.id, 0);
-    }
-    let ungroupedCount = 0;
-    for (const entry of templateEntries) {
-      const groupIds = entryGroupIds(entry);
-      if (!groupIds.length) {
-        ungroupedCount += 1;
-        continue;
-      }
-      for (const groupId of groupIds) {
-        if (counts.has(groupId)) {
-          counts.set(groupId, (counts.get(groupId) ?? 0) + 1);
-        }
-      }
-    }
-    const rows = (selectedTemplate?.groupOptions ?? []).map((group) => ({
+    if (!selectedTemplate) return [];
+    const primaryOptions = groupOptionsAtLevel(selectedTemplate, 1);
+    const secondaryOptions = groupOptionsAtLevel(selectedTemplate, 2);
+    const primaryRows = primaryOptions.map((group) => ({
       id: group.id,
       label: groupOptionLabel(group, currentLanguage, fallbackLanguage),
-      count: counts.get(group.id) ?? 0,
+      level: 1 as const,
+      count: templateEntries.filter((entry) => entryGroupIds(entry).includes(group.id)).length,
     }));
-    if (ungroupedCount > 0) {
-      rows.push({ id: ungroupedGroupId, label: "未分组", count: ungroupedCount });
-    }
-    return rows.sort((a, b) => a.label.localeCompare(b.label));
-  }, [currentLanguage, fallbackLanguage, selectedTemplate, templateEntries]);
+    const ungroupedEntries = templateEntries.filter(
+      (entry) => !entryHasGroupAtLevel(selectedTemplate, entry, 1),
+    );
+    primaryRows.push({
+      id: ungroupedGroupId,
+      label: "未分组",
+      level: 1,
+      count: ungroupedEntries.length,
+    });
+    if (!selectedGroup) return primaryRows;
+    const primaryEntries =
+      selectedGroup === ungroupedGroupId
+        ? ungroupedEntries
+        : templateEntries.filter((entry) => entryGroupIds(entry).includes(selectedGroup));
+    const configuredSecondaryIds = new Set(
+      secondaryGroupOptionsForPrimary(
+        selectedTemplate,
+        selectedGroup === ungroupedGroupId ? "" : selectedGroup,
+      ).map((group) => group.id),
+    );
+    const secondaryRows = secondaryOptions
+      .filter(
+        (group) => {
+          const hasExplicitParents = (group.parentIds ?? []).length > 0;
+          return (
+            configuredSecondaryIds.has(group.id) ||
+            (!hasExplicitParents &&
+              primaryEntries.some((entry) => entryGroupIds(entry).includes(group.id)))
+          );
+        },
+      )
+      .map((group) => ({
+        id: group.id,
+        label: groupOptionLabel(group, currentLanguage, fallbackLanguage),
+        level: 2 as const,
+        count: primaryEntries.filter((entry) => entryGroupIds(entry).includes(group.id)).length,
+      }));
+    return [...primaryRows, ...secondaryRows];
+  }, [currentLanguage, fallbackLanguage, selectedGroup, selectedTemplate, templateEntries]);
+
+  const primaryGroupRows = groupRows.filter((group) => group.level === 1);
+  const secondaryGroupRows = groupRows.filter((group) => group.level === 2);
 
   const selectedGroupLabel = useMemo(
-    () => groupRows.find((group) => group.id === selectedGroup)?.label ?? "",
-    [groupRows, selectedGroup],
+    () =>
+      [
+        primaryGroupRows.find((group) => group.id === selectedGroup)?.label,
+        secondaryGroupRows.find((group) => group.id === selectedSecondaryGroup)?.label,
+      ]
+        .filter(Boolean)
+        .join(" / "),
+    [primaryGroupRows, secondaryGroupRows, selectedGroup, selectedSecondaryGroup],
   );
 
   const selectedTemplatePresetList = useMemo(
@@ -2248,6 +2296,7 @@ export default function App() {
   useEffect(() => {
     if (selectedTemplate) setDraftTemplate(cloneTemplate(selectedTemplate));
     setSelectedGroup("");
+    setSelectedSecondaryGroup("");
   }, [selectedTemplate]);
 
   useEffect(() => {
@@ -2261,10 +2310,17 @@ export default function App() {
   }, [hasUnsavedChanges]);
 
   useEffect(() => {
-    if (selectedGroup && !groupRows.some((group) => group.id === selectedGroup)) {
+    if (selectedGroup && !primaryGroupRows.some((group) => group.id === selectedGroup)) {
       setSelectedGroup("");
+      setSelectedSecondaryGroup("");
     }
-  }, [groupRows, selectedGroup]);
+    if (
+      selectedSecondaryGroup &&
+      !secondaryGroupRows.some((group) => group.id === selectedSecondaryGroup)
+    ) {
+      setSelectedSecondaryGroup("");
+    }
+  }, [primaryGroupRows, secondaryGroupRows, selectedGroup, selectedSecondaryGroup]);
 
   useEffect(() => {
     if (!libraryDir || templates.length === 0) {
@@ -2704,15 +2760,52 @@ export default function App() {
 
   async function handleResolveSourceUpdateRunBatch(
     runId: string,
-    action: "abandon" | "ignore-all",
+    action: "apply-ready" | "abandon" | "ignore-all",
   ) {
     if (!libraryDir) return;
-    const run = await resolveSourceUpdateRunBatch(libraryDir, runId, action);
+    const sourceRun = sourceUpdateRuns.find((run) => run.id === runId);
+    const applicable = sourceRun?.proposals.filter(
+      (proposal) =>
+        proposal.status === "pending" &&
+        proposal.aiStatus === "ready" &&
+        (["removed", "moved"].includes(proposal.changeType) || proposal.proposedEntry),
+    ) ?? [];
+    let updatedBy: string | undefined;
+    if (
+      action === "apply-ready" &&
+      applicable.some((proposal) => !["removed", "moved"].includes(proposal.changeType))
+    ) {
+      updatedBy = requireEditorName();
+      if (!updatedBy) return;
+    }
+    if (action === "apply-ready" && window.__TAURI_INTERNALS__) {
+      await createLocalBackup(
+        libraryDir,
+        `应用源更新前：${runId}`,
+        updateProgressTask,
+      );
+      setLocalBackupState(await listLocalBackups(libraryDir));
+    }
+    const run = await resolveSourceUpdateRunBatch(
+      libraryDir,
+      runId,
+      action,
+      updatedBy,
+    );
     replaceSourceUpdateRun(run);
+    if (action === "apply-ready") {
+      clearLibraryAssetCache(libraryDir);
+      await refreshLibrary(libraryDir);
+    }
+    const remaining = run.proposals.filter((proposal) => proposal.status === "pending").length;
     setStatus({
       tone: "ok",
       text:
-        action === "abandon"
+        action === "apply-ready"
+          ? remaining
+            ? `已应用 ${applicable.length} 个已就绪更新，另有 ${remaining} 个项目仍需审核。`
+            : `已应用全部 ${applicable.length} 个源更新。`
+          : action === "abandon"
           ? "本批源更新已放弃，下次扫描会重新比对。"
           : "本批源更新已全部忽略，后续扫描不会重复出现。",
     });
@@ -3095,6 +3188,7 @@ export default function App() {
 
   function clearAdvancedFilters() {
     setSelectedGroup("");
+    setSelectedSecondaryGroup("");
     setAdvancedFilters((current) => ({
       ...defaultAdvancedFilterState(),
       sortKey: current.sortKey,
@@ -3201,6 +3295,7 @@ export default function App() {
       setEntryView("preview");
     }
     setSelectedGroup("");
+    setSelectedSecondaryGroup("");
     restoreAdvancedFiltersForTemplate(templateId);
   }
 
@@ -3223,6 +3318,7 @@ export default function App() {
     setEntryView("preview");
     if (navigationChangesTemplate(selectedTemplateId, location)) {
       setSelectedGroup("");
+      setSelectedSecondaryGroup("");
     }
     restoreAdvancedFiltersForTemplate(location.templateId);
   }
@@ -3437,9 +3533,12 @@ export default function App() {
       templateId: selectedTemplate.id,
       title: "未命名知识",
       groupIds:
-        selectedGroup && selectedGroup !== ungroupedGroupId
-          ? [selectedGroup]
-          : [],
+        [
+          ...(selectedGroup && selectedGroup !== ungroupedGroupId
+            ? [selectedGroup]
+            : []),
+          ...(selectedSecondaryGroup ? [selectedSecondaryGroup] : []),
+        ],
       values,
       translations: {
         [currentLanguage]: {
@@ -3566,7 +3665,7 @@ export default function App() {
           selectedBaseTemplate,
         );
         const markdown = stateMachineBlocksToMarkdown(
-          renderMarkdownTemplate(
+          renderMarkdownExport(
             exportTemplate,
             exportEntry,
             language,
@@ -3626,7 +3725,7 @@ export default function App() {
     );
     if (!template || !libraryDir) return false;
     const sourceEntries = entries.filter((entry) => entry.templateId === template.id);
-    const exportEntries = filterEntriesForExport(sourceEntries, groupIds);
+    const exportEntries = filterEntriesForExport(sourceEntries, groupIds, template);
     if (!exportEntries.length) {
       setStatus({ tone: "warn", text: "没有符合条件的知识可导出。" });
       return false;
@@ -3712,9 +3811,13 @@ export default function App() {
     const knownGroupIds = new Set(
       (selectedTemplate.groupOptions ?? []).map((group) => group.id),
     );
-    const nextGroupIds = [...new Set(groupIds)].filter((groupId) =>
-      knownGroupIds.has(groupId),
+    const unknownExistingIds = entryGroupIds(selectedBaseEntry).filter(
+      (groupId) => !knownGroupIds.has(groupId),
     );
+    const nextGroupIds = [
+      ...unknownExistingIds,
+      ...[...new Set(groupIds)].filter((groupId) => knownGroupIds.has(groupId)),
+    ];
     markEntryDirty(selectedBaseEntry.id);
     setEntries((current) =>
       current.map((entry) =>
@@ -4193,22 +4296,58 @@ export default function App() {
             <>
             <button
               className={`group-row ${selectedGroup === "" ? "active" : ""}`}
-              onClick={() => void guardActiveUnsaved(() => setSelectedGroup(""))}
+              onClick={() =>
+                void guardActiveUnsaved(() => {
+                  setSelectedGroup("");
+                  setSelectedSecondaryGroup("");
+                })
+              }
             >
               <span>全部</span>
               <em>{templateEntries.length}</em>
             </button>
-            {groupRows.map((group) => (
-              <button
-                className={`group-row ${
-                  selectedGroup === group.id ? "active" : ""
-                }`}
-                key={group.id}
-                onClick={() => void guardActiveUnsaved(() => setSelectedGroup(group.id))}
-              >
-                <span>{group.label}</span>
-                <em>{group.count}</em>
-              </button>
+            {primaryGroupRows.map((group) => (
+              <div className="group-branch" key={group.id}>
+                <button
+                  className={`group-row ${
+                    selectedGroup === group.id && !selectedSecondaryGroup ? "active" : ""
+                  }`}
+                  onClick={() =>
+                    void guardActiveUnsaved(() => {
+                      setSelectedGroup(group.id);
+                      setSelectedSecondaryGroup("");
+                    })
+                  }
+                >
+                  <span>
+                    {selectedGroup === group.id && secondaryGroupRows.length > 0 && (
+                      <ChevronDown size={14} />
+                    )}
+                    {group.label}
+                  </span>
+                  <em>{group.count}</em>
+                </button>
+                {selectedGroup === group.id && secondaryGroupRows.length > 0 && (
+                  <div className="secondary-group-list">
+                    {secondaryGroupRows.map((secondary) => (
+                      <button
+                        className={`group-row secondary ${
+                          selectedSecondaryGroup === secondary.id ? "active" : ""
+                        }`}
+                        key={secondary.id}
+                        onClick={() =>
+                          void guardActiveUnsaved(() =>
+                            setSelectedSecondaryGroup(secondary.id),
+                          )
+                        }
+                      >
+                        <span>{secondary.label}</span>
+                        <em>{secondary.count}</em>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             ))}
             </>
           ) : (
@@ -4295,7 +4434,10 @@ export default function App() {
             template={selectedTemplate}
             onClearAll={clearAdvancedFilters}
             onClearQuery={() => setQuery("")}
-            onClearSelectedGroup={() => setSelectedGroup("")}
+            onClearSelectedGroup={() => {
+              setSelectedGroup("");
+              setSelectedSecondaryGroup("");
+            }}
             onFiltersChange={setAdvancedFilters}
           />
         )}
@@ -4327,7 +4469,7 @@ export default function App() {
           )}
           {hasLibrary && filteredEntries.length === 0 && (
             <div className="empty-note">
-              {query || selectedGroup || hasActiveAdvancedFilters(advancedFilters)
+              {query || selectedGroup || selectedSecondaryGroup || hasActiveAdvancedFilters(advancedFilters)
                 ? "没有符合筛选条件的知识。"
                 : "当前没有知识。"}
             </div>
@@ -5718,19 +5860,27 @@ function TemplateExportDialog({
     let ungroupedCount = 0;
     for (const entry of entries) {
       const groupIds = entry.groupIds ?? [];
-      if (!groupIds.length) {
+      if (!entryHasGroupAtLevel(visibleTemplate, entry, 1)) {
         ungroupedCount += 1;
-        continue;
       }
       for (const groupId of groupIds) {
         counts.set(groupId, (counts.get(groupId) ?? 0) + 1);
       }
     }
+    const hasHierarchy = (visibleTemplate.groupOptions ?? []).some(
+      (group) => group.level === 1 || group.level === 2,
+    );
     return [
       ...(visibleTemplate.groupOptions ?? []).map((group) => ({
         count: counts.get(group.id) ?? 0,
         id: group.id,
-        label: groupOptionLabel(group, currentLanguage, fallbackLanguage),
+        label: hasHierarchy
+          ? `${groupOptionLevel(group) === 1 ? "一级" : "二级"} · ${groupOptionLabel(
+              group,
+              currentLanguage,
+              fallbackLanguage,
+            )}`
+          : groupOptionLabel(group, currentLanguage, fallbackLanguage),
       })),
       {
         count: ungroupedCount,
@@ -7069,7 +7219,7 @@ function SourceUpdateDialog({
   ) => Promise<unknown>;
   onResolveAll: (
     runId: string,
-    action: "abandon" | "ignore-all",
+    action: "apply-ready" | "abandon" | "ignore-all",
   ) => Promise<unknown>;
   onSaveConfig: (config: SourceUpdateConfig) => Promise<unknown>;
   onSaveRun: (run: SourceUpdateRun) => Promise<unknown>;
@@ -7112,6 +7262,26 @@ function SourceUpdateDialog({
       ),
     [runs],
   );
+  const readyPending = useMemo(
+    () =>
+      activeRun?.proposals.filter(
+        (proposal) =>
+          proposal.status === "pending" &&
+          proposal.aiStatus === "ready" &&
+          (["removed", "moved"].includes(proposal.changeType) || proposal.proposedEntry),
+      ) ?? [],
+    [activeRun],
+  );
+  const unreadyPendingCount = useMemo(() => {
+    if (!activeRun) return 0;
+    const readyIds = new Set(readyPending.map((proposal) => proposal.id));
+    return activeRun.proposals.filter(
+      (proposal) => proposal.status === "pending" && !readyIds.has(proposal.id),
+    ).length;
+  }, [activeRun, readyPending]);
+  const readyRemovalCount = readyPending.filter(
+    (proposal) => proposal.changeType === "removed",
+  ).length;
 
   useEffect(() => {
     if (!open) return;
@@ -7262,6 +7432,27 @@ function SourceUpdateDialog({
           ))}
           {!scopeOpen && activeRun && (
             <div className="source-update-batch-actions">
+              <button
+                className="source-update-primary"
+                disabled={busy || readyPending.length === 0}
+                onClick={() => {
+                  const remainingNote = unreadyPendingCount
+                    ? `另有 ${unreadyPendingCount} 个未就绪项目会保留待审核。`
+                    : "";
+                  const removalNote = readyRemovalCount
+                    ? `其中 ${readyRemovalCount} 个项目会删除 Wiki 条目。`
+                    : "";
+                  if (
+                    !window.confirm(
+                      `确认应用全部 ${readyPending.length} 个已就绪更新？桌面版会先自动创建本地备份。${removalNote}${remainingNote}`,
+                    )
+                  ) return;
+                  void runAction(() => onResolveAll(activeRun.id, "apply-ready"));
+                }}
+              >
+                <Check size={16} />
+                应用全部可用更新
+              </button>
               <button
                 className="danger-ghost"
                 disabled={busy}
@@ -8518,6 +8709,86 @@ function EntryGroupsInput({
   onChange: (groupIds: string[]) => void;
   template: KnowledgeTemplate;
 }) {
+  const groupOptions = template.groupOptions ?? [];
+  const hasHierarchy = groupOptions.some(
+    (group) => group.level === 1 || group.level === 2,
+  );
+  const currentGroupIds = entryGroupIds(entry);
+  const primaryOptions = groupOptionsAtLevel(template, 1);
+  const secondaryOptions = groupOptionsAtLevel(template, 2);
+
+  if (hasHierarchy) {
+    const primaryIds = new Set(primaryOptions.map((group) => group.id));
+    const secondaryIds = new Set(secondaryOptions.map((group) => group.id));
+    const selectedPrimaryIds = currentGroupIds.filter((groupId) => primaryIds.has(groupId));
+    const allowedSecondaryOptions = secondaryOptions.filter((group) => {
+      const parentIds = group.parentIds ?? [];
+      return (
+        parentIds.length === 0 ||
+        parentIds.some((parentId) => selectedPrimaryIds.includes(parentId)) ||
+        currentGroupIds.includes(group.id)
+      );
+    });
+    const replaceLevel = (levelIds: Set<string>, nextGroupIds: string[]) => {
+      onChange([
+        ...currentGroupIds.filter((groupId) => !levelIds.has(groupId)),
+        ...nextGroupIds,
+      ]);
+    };
+
+    return (
+      <section className="entry-group-box">
+        <div className="entry-group-heading">
+          <strong>知识分组</strong>
+        </div>
+        <div className="entry-group-levels">
+          <div>
+            <span>一级分组</span>
+            <MultiSelectInput
+              emptyText="未配置一级分组。"
+              onChange={(groupIds) => {
+                const nextPrimaryIds = new Set(groupIds);
+                const retainedSecondaryIds = currentGroupIds.filter((groupId) => {
+                  if (!secondaryIds.has(groupId)) return false;
+                  const group = secondaryOptions.find((option) => option.id === groupId);
+                  const parentIds = group?.parentIds ?? [];
+                  return (
+                    parentIds.length === 0 ||
+                    parentIds.some((parentId) => nextPrimaryIds.has(parentId))
+                  );
+                });
+                onChange([
+                  ...currentGroupIds.filter(
+                    (groupId) => !primaryIds.has(groupId) && !secondaryIds.has(groupId),
+                  ),
+                  ...groupIds,
+                  ...retainedSecondaryIds,
+                ]);
+              }}
+              options={primaryOptions.map((group) => ({
+                label: groupOptionLabel(group, language, fallbackLanguage),
+                value: group.id,
+              }))}
+              value={currentGroupIds.filter((groupId) => primaryIds.has(groupId))}
+            />
+          </div>
+          <div>
+            <span>二级分组</span>
+            <MultiSelectInput
+              emptyText="未配置二级分组。"
+              onChange={(groupIds) => replaceLevel(secondaryIds, groupIds)}
+              options={allowedSecondaryOptions.map((group) => ({
+                label: groupOptionLabel(group, language, fallbackLanguage),
+                value: group.id,
+              }))}
+              value={currentGroupIds.filter((groupId) => secondaryIds.has(groupId))}
+            />
+          </div>
+        </div>
+      </section>
+    );
+  }
+
   return (
     <section className="entry-group-box">
       <div className="entry-group-heading">
@@ -9770,6 +10041,9 @@ function GroupOptionsDesigner({
   onUpdateDraft: (patch: Partial<KnowledgeTemplate>) => void;
 }) {
   const groupOptions = draftTemplate.groupOptions ?? [];
+  const primaryGroupOptions = groupOptions.filter(
+    (group) => groupOptionLevel(group) === 1,
+  );
 
   function updateGroupOptions(nextGroups: TemplateGroupOption[]) {
     onUpdateDraft({
@@ -9784,6 +10058,7 @@ function GroupOptionsDesigner({
       {
         id: makeId("group"),
         label: `分组 ${index}`,
+        level: 1,
         translations: { [defaultLanguage]: `分组 ${index}` },
       },
     ]);
@@ -9861,6 +10136,20 @@ function GroupOptionsDesigner({
                   分组 ID
                   <input disabled value={group.id} />
                 </label>
+                <label>
+                  分组层级
+                  <select
+                    value={groupOptionLevel(group)}
+                    onChange={(event) =>
+                      updateGroup(groupIndex, {
+                        level: Number(event.target.value) === 2 ? 2 : 1,
+                      })
+                    }
+                  >
+                    <option value={1}>一级分组</option>
+                    <option value={2}>二级分组</option>
+                  </select>
+                </label>
                 <div>
                   <span>当前显示</span>
                   <strong>
@@ -9875,6 +10164,25 @@ function GroupOptionsDesigner({
                   <Trash2 size={15} />
                 </button>
               </div>
+
+              {groupOptionLevel(group) === 2 && (
+                <div className="group-option-parents">
+                  <span>所属一级分组</span>
+                  <MultiSelectInput
+                    emptyText="未配置一级分组。"
+                    onChange={(parentIds) => updateGroup(groupIndex, { parentIds })}
+                    options={primaryGroupOptions.map((primary) => ({
+                      label: groupOptionLabel(
+                        primary,
+                        defaultLanguage,
+                        defaultLanguage,
+                      ),
+                      value: primary.id,
+                    }))}
+                    value={group.parentIds ?? []}
+                  />
+                </div>
+              )}
 
               <div className="option-locales">
                 {supportedLanguages.map((language) => (
