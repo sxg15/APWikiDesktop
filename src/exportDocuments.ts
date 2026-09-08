@@ -95,7 +95,7 @@ export function fieldSupportedByExport(
 }
 
 export function fieldCanBeConfiguredForExport(field: FieldDefinition) {
-  return field.type !== "markdown" && !isGroupField(field);
+  return !isGroupField(field);
 }
 
 export function fieldExportEnabled(

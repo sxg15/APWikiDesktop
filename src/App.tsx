@@ -10,7 +10,7 @@ import {
   type ReactNode,
   type SetStateAction,
 } from "react";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
   AlertCircle,
@@ -41,6 +41,7 @@ import {
   GripVertical,
   GitCompareArrows,
   Image as ImageIcon,
+  ImagePlus,
   Images,
   Layers,
   LayoutTemplate,
@@ -77,6 +78,8 @@ import {
   chooseExportFile,
   chooseExportDirectory,
   chooseAiProposalFile,
+  chooseNavigationLinksFile,
+  chooseWikiIdSeedFile,
   chooseLibraryDirectory,
   acceptSourceUpdateBaseline,
   clearLibraryAssetCache,
@@ -85,12 +88,14 @@ import {
   deleteLocalBackup,
   deleteEntry,
   deleteTemplate,
-  exportEntryMarkdown,
+  exportEntryPackage,
+  exportWikiV2,
   getSettings,
   getRemoteUsers,
   importEntryImages,
   importAiProposalAssets,
   importTemplateIcon,
+  inspectWikiV2Identity,
   loadLibraryAsset,
   loadTemplateIcon,
   loadLibraryWithProgress,
@@ -98,6 +103,7 @@ import {
   loadSourceUpdateConfig,
   loadSourceUpdateRuns,
   loginRemote,
+  migrateWikiV2Identity,
   registerRemote,
   restoreLocalBackup,
   saveExportFile,
@@ -110,6 +116,8 @@ import {
   resolveSourceUpdateProposal,
   resolveSourceUpdateRunBatch,
   updateRemoteUser,
+  cancelWikiV2Export,
+  type WikiV2IdentityStatus,
 } from "./api";
 import {
   aiProposalCurrentValue,
@@ -192,7 +200,9 @@ import {
   emptyNavigationLinks,
   navigationLinkIssues,
   normalizeNavigationLinks,
+  parseNavigationLinksFile,
   parseNavigationEntryHref,
+  serializeNavigationLinksFile,
 } from "./navigationLinks";
 import {
   buildDocxDocument,
@@ -200,12 +210,25 @@ import {
   exportMimes,
   fieldCanBeConfiguredForExport,
   fieldExportEnabled,
-  fieldSupportedByExport,
   filterEntriesForExport,
   nextExportDisabledFieldIds,
   safeExportFileName,
   type StructuredExportKind,
 } from "./exportDocuments";
+import {
+  collectExportAssetPaths,
+  safeExportName,
+} from "./entryExport";
+import {
+  prepareWikiV2Export,
+  wikiV2Locales,
+  wikiV2MigrationEntries,
+  type WikiV2Preparation,
+} from "./wikiExporterV2";
+import {
+  entryMarkdownImagePath,
+  insertMarkdownImages,
+} from "./markdownImages";
 import {
   entryHasGroupAtLevel,
   entryGroupLabels,
@@ -259,6 +282,7 @@ import type {
   TemplateOptionItem,
   TemplateOptionSet,
   TileSizeValue,
+  WikiExportStatus,
 } from "./types";
 
 type EntryView = "edit" | "preview";
@@ -608,9 +632,11 @@ function LoadingScreen({ task }: { task?: ProgressTask }) {
 }
 
 function ProgressDock({
+  onCancel,
   onDismiss,
   tasks,
 }: {
+  onCancel: (taskId: string) => void;
   onDismiss: (taskId: string) => void;
   tasks: ProgressTask[];
 }) {
@@ -624,7 +650,7 @@ function ProgressDock({
           const percent = progressPercent(task);
           return (
             <div
-              className={`progress-strip ${task.failed ? "failed" : ""}`}
+              className={`progress-strip ${task.failed ? "failed" : ""} ${task.cancelled ? "cancelled" : ""}`}
               key={task.id}
             >
               <div className="progress-strip-text">
@@ -640,6 +666,11 @@ function ProgressDock({
               <small>
                 {task.total > 0 ? `${task.current}/${task.total}` : task.stage}
               </small>
+              {task.cancellable && !task.done && !task.failed && (
+                <button onClick={() => onCancel(task.id)} title="取消导出">
+                  <CircleSlash2 size={14} />
+                </button>
+              )}
               {(task.done || task.failed) && (
                 <button onClick={() => onDismiss(task.id)} title="关闭">
                   <X size={14} />
@@ -688,14 +719,6 @@ function normalizeSlugInput(value: string) {
     .replace(/\s+/g, "-")
     .replace(/[^\u4e00-\u9fa5a-zA-Z0-9_-]/g, "")
     .slice(0, 48);
-}
-
-function safeFileName(value: string) {
-  return `${value.trim() || "未命名知识"}.md`.replace(/[\\/:*?"<>|]/g, "_");
-}
-
-function exportFileName(value: string, language: LanguageCode) {
-  return safeFileName(`${value.trim() || "未命名知识"}_${language}`);
 }
 
 function ensurePathExtension(path: string, extension: string) {
@@ -1680,7 +1703,8 @@ export default function App() {
   const [selectedTemplateId, setSelectedTemplateId] = useState("");
   const [selectedEntryId, setSelectedEntryId] = useState("");
   const [entryView, setEntryView] = useState<EntryView>("preview");
-  const [exportDialogOpen, setExportDialogOpen] = useState(false);
+  const [exportDialogMode, setExportDialogMode] =
+    useState<"entry" | "v2" | null>(null);
   const [templateMenuOpenId, setTemplateMenuOpenId] = useState("");
   const [templateMenuPosition, setTemplateMenuPosition] = useState({
     left: 0,
@@ -1752,6 +1776,7 @@ export default function App() {
   const [iconSources, setIconSources] = useState<Record<string, string>>({});
   const [entryIconSources, setEntryIconSources] = useState<Record<string, string[]>>({});
   const progressDismissTimers = useRef<Record<string, number>>({});
+  const cancelledProgressTasks = useRef<Set<string>>(new Set());
   const [currentLanguage, setCurrentLanguage] =
     useState<LanguageCode>(defaultLanguage);
   const [fallbackLanguage, setFallbackLanguage] =
@@ -2282,6 +2307,26 @@ export default function App() {
       return next;
     });
     delete progressDismissTimers.current[taskId];
+  }, []);
+
+  const cancelProgressTask = useCallback((taskId: string) => {
+    cancelledProgressTasks.current.add(taskId);
+    if (taskId.startsWith("wiki-v2-")) {
+      void cancelWikiV2Export(taskId);
+    }
+    setProgressTasks((current) => {
+      const task = current[taskId];
+      if (!task || task.done || task.failed) return current;
+      return {
+        ...current,
+        [taskId]: {
+          ...task,
+          cancellable: false,
+          message: "正在取消，将在当前条目完成后停止",
+          updatedAt: Date.now(),
+        },
+      };
+    });
   }, []);
 
   useEffect(
@@ -3640,60 +3685,127 @@ export default function App() {
 
   function handleOpenExportDialog() {
     if (!libraryDir || !selectedBaseTemplate || !selectedBaseEntry) return;
-    setExportDialogOpen(true);
+    setExportDialogMode("entry");
   }
 
   async function handleExportEntry(
-    languages: LanguageCode[],
+    language: LanguageCode,
     exportDir: string,
   ) {
     if (!libraryDir || !selectedBaseTemplate || !selectedBaseEntry) {
       return false;
     }
     try {
-      const exportedPaths: string[] = [];
-      for (const language of languages) {
-        const exportTemplate = localizeTemplate(
-          selectedBaseTemplate,
-          language,
-          fallbackLanguage,
-        );
-        const exportEntry = localizeEntry(
-          selectedBaseEntry,
-          language,
-          fallbackLanguage,
-          selectedBaseTemplate,
-        );
-        const markdown = stateMachineBlocksToMarkdown(
-          renderMarkdownExport(
-            exportTemplate,
-            exportEntry,
-            language,
-            fallbackLanguage,
-          ),
-        );
-        const fileName = exportFileName(
-          entryTitle(exportTemplate, exportEntry),
-          language,
-        );
-        const exportedPath = await exportEntryMarkdown(
-          libraryDir,
-          exportEntry.templateId,
-          exportEntry.id,
-          fileName,
-          markdown,
-          exportDir,
-        );
-        exportedPaths.push(exportedPath);
-      }
+      const exportTemplate = localizeTemplate(
+        selectedBaseTemplate,
+        language,
+        fallbackLanguage,
+      );
+      const exportEntry = localizeEntry(
+        selectedBaseEntry,
+        language,
+        fallbackLanguage,
+        selectedBaseTemplate,
+      );
+      const title = safeExportName(entryTitle(exportTemplate, exportEntry));
+      const markdown = stateMachineBlocksToMarkdown(
+        renderMarkdownExport(exportTemplate, exportEntry, language, fallbackLanguage),
+      );
+      const exportedPath = await exportEntryPackage(
+        libraryDir,
+        exportEntry.templateId,
+        exportEntry.id,
+        [title],
+        `${title}.md`,
+        markdown,
+        collectExportAssetPaths(exportTemplate, exportEntry),
+        exportDir,
+      );
       setStatus({
         tone: "ok",
-        text: `已导出 ${exportedPaths.length} 个 MD：${exportDir}`,
+        text: `条目已导出：${exportedPath}`,
       });
       return true;
     } catch (error) {
       setStatus({ tone: "warn", text: String(error) });
       return false;
+    }
+  }
+
+  async function handleExportWikiV2(exportDir: string) {
+    if (!libraryDir || libraryMode !== "local") return false;
+    const preparation = prepareWikiV2Export({ templates, entries, navigationLinks });
+    if (preparation.errors.length) {
+      setStatus({ tone: "warn", text: preparation.errors[0] });
+      return false;
+    }
+    const taskId = makeId("wiki-v2");
+    cancelledProgressTasks.current.delete(taskId);
+    updateProgressTask({
+      ...makeLocalProgressTask(
+        taskId,
+        "Unity Exporter V2",
+        "准备完整快照",
+        0,
+        preparation.request.locales.reduce(
+          (total, locale) => total + locale.articles.length,
+          0,
+        ),
+        "正在校验身份和十种语言",
+      ),
+      cancellable: true,
+    });
+    void runWikiV2Export(taskId, exportDir, preparation);
+    return true;
+  }
+
+  async function runWikiV2Export(
+    taskId: string,
+    exportDir: string,
+    preparation: WikiV2Preparation,
+  ) {
+    if (!libraryDir) return;
+    try {
+      const result = await exportWikiV2(
+        libraryDir,
+        exportDir,
+        taskId,
+        preparation.request,
+        (task) => updateProgressTask({ ...task, cancellable: !task.done && !task.failed }),
+      );
+      updateProgressTask({
+        ...makeLocalProgressTask(
+          taskId,
+          "Unity Exporter V2",
+          "导出完成",
+          1,
+          1,
+          `已发布 ${result.localeCount} 个语言快照，${result.articleCount} 篇文章`,
+          true,
+        ),
+      });
+      setStatus({
+        tone: "ok",
+        text: `Unity Wiki V2 已导出到 ${result.exportRoot}；分类 ${result.categoryReport.level1}/${result.categoryReport.level2}/${result.categoryReport.level3}`,
+      });
+    } catch (error) {
+      const cancelled = cancelledProgressTasks.current.has(taskId);
+      updateProgressTask({
+        ...makeLocalProgressTask(
+          taskId,
+          "Unity Exporter V2",
+          cancelled ? "已取消" : "导出失败",
+          0,
+          1,
+          cancelled ? "已在发布前取消，原快照未改变" : String(error),
+          cancelled,
+          !cancelled,
+        ),
+        cancelled,
+      });
+      setStatus({ tone: "warn", text: cancelled ? "Unity V2 导出已取消。" : String(error) });
+    } finally {
+      cancelledProgressTasks.current.delete(taskId);
     }
   }
 
@@ -4087,6 +4199,18 @@ export default function App() {
     });
   }
 
+  function updateEntryExportMetadata(
+    patch: Pick<KnowledgeEntry, "exportStatus" | "exportSortOrder">,
+  ) {
+    if (!selectedBaseEntry) return;
+    markEntryDirty(selectedBaseEntry.id);
+    setEntries((current) =>
+      current.map((entry) =>
+        entry.id === selectedBaseEntry.id ? { ...entry, ...patch } : entry,
+      ),
+    );
+  }
+
   useEffect(() => {
     const handleNavigationShortcut = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
@@ -4118,6 +4242,9 @@ export default function App() {
     libraryMode === "remote"
       ? Boolean(libraryDir && currentUser)
       : Boolean(libraryDir);
+  const bulkExportRunning = Object.values(progressTasks).some(
+    (task) => task.id.startsWith("wiki-v2-") && !task.done && !task.failed,
+  );
 
   return (
     <main className="app-shell">
@@ -4135,6 +4262,22 @@ export default function App() {
         <div />
 
         <div className="topbar-right">
+          <button
+            className="topbar-export-all"
+            disabled={
+              libraryMode !== "local" ||
+              !libraryDir ||
+              !entries.length ||
+              bulkExportRunning
+            }
+            onClick={() =>
+              void guardActiveUnsaved(() => setExportDialogMode("v2"))
+            }
+            title="导出 Unity Wiki V2 完整快照"
+          >
+            <Boxes size={18} />
+            Unity V2
+          </button>
           <button
             className="topbar-local-backups"
             disabled={libraryMode !== "local" || !libraryDir}
@@ -4591,6 +4734,7 @@ export default function App() {
           onSelectLanguage={(language) => void handleChangeLanguage(language)}
           onStatus={setStatus}
           onUpdateGroups={updateEntryGroups}
+          onUpdateExportMetadata={updateEntryExportMetadata}
           onUpdateValue={updateEntryValue}
           template={selectedTemplate}
           view={entryView}
@@ -4599,6 +4743,7 @@ export default function App() {
       </div>
       <ProgressDock
         tasks={Object.values(progressTasks)}
+        onCancel={cancelProgressTask}
         onDismiss={dismissProgressTask}
       />
       <AdvancedFilterDialog
@@ -4725,14 +4870,25 @@ export default function App() {
         onSaveConfig={(config) => handleSaveSourceUpdateConfig(config)}
         onStatus={setStatus}
       />
-      <ExportMarkdownDialog
+      <ExportEntryDialog
         currentLanguage={currentLanguage}
         emptyLanguages={selectedEntryLanguageEmpty}
         open={
-          exportDialogOpen && Boolean(selectedBaseTemplate && selectedBaseEntry)
+          exportDialogMode === "entry" &&
+          Boolean(selectedBaseTemplate && selectedBaseEntry)
         }
-        onClose={() => setExportDialogOpen(false)}
+        onClose={() => setExportDialogMode(null)}
         onExport={handleExportEntry}
+      />
+      <WikiV2ExportDialog
+        entries={entries}
+        libraryDir={libraryDir}
+        navigationLinks={navigationLinks}
+        onClose={() => setExportDialogMode(null)}
+        onExport={handleExportWikiV2}
+        onStatus={setStatus}
+        open={exportDialogMode === "v2"}
+        templates={templates}
       />
       <TemplateExportDialog
         currentLanguage={currentLanguage}
@@ -5643,7 +5799,7 @@ function AdvancedFilterPanel({
   );
 }
 
-function ExportMarkdownDialog({
+function ExportEntryDialog({
   currentLanguage,
   emptyLanguages,
   onClose,
@@ -5653,12 +5809,11 @@ function ExportMarkdownDialog({
   currentLanguage: LanguageCode;
   emptyLanguages: LanguageEmptyMap;
   onClose: () => void;
-  onExport: (languages: LanguageCode[], exportDir: string) => Promise<boolean>;
+  onExport: (language: LanguageCode, exportDir: string) => Promise<boolean>;
   open: boolean;
 }) {
-  const [selectedLanguages, setSelectedLanguages] = useState<LanguageCode[]>([
-    currentLanguage,
-  ]);
+  const [selectedLanguage, setSelectedLanguage] =
+    useState<LanguageCode>(currentLanguage);
   const [exportDir, setExportDir] = useState("");
   const [busy, setBusy] = useState(false);
   const [choosingDir, setChoosingDir] = useState(false);
@@ -5666,7 +5821,7 @@ function ExportMarkdownDialog({
 
   useEffect(() => {
     if (!open) return;
-    setSelectedLanguages([currentLanguage]);
+    setSelectedLanguage(currentLanguage);
     setExportDir("");
     setBusy(false);
     setChoosingDir(false);
@@ -5675,16 +5830,7 @@ function ExportMarkdownDialog({
 
   if (!open) return null;
 
-  const canExport =
-    selectedLanguages.length > 0 && Boolean(exportDir.trim()) && !busy;
-
-  function toggleLanguage(language: LanguageCode) {
-    setSelectedLanguages((current) =>
-      current.includes(language)
-        ? current.filter((item) => item !== language)
-        : [...current, language],
-    );
-  }
+  const canExport = Boolean(exportDir.trim()) && !busy;
 
   async function handleChooseDirectory() {
     setLocalError("");
@@ -5703,7 +5849,7 @@ function ExportMarkdownDialog({
     if (!canExport) return;
     setLocalError("");
     setBusy(true);
-    const ok = await onExport(selectedLanguages, exportDir.trim());
+    const ok = await onExport(selectedLanguage, exportDir.trim());
     setBusy(false);
     if (ok) onClose();
   }
@@ -5715,11 +5861,11 @@ function ExportMarkdownDialog({
         if (!busy && event.target === event.currentTarget) onClose();
       }}
     >
-      <section aria-label="导出 Markdown" className="export-dialog" role="dialog">
+      <section aria-label="导出条目" className="export-dialog" role="dialog">
         <div className="export-dialog-header">
           <div>
-            <span>导出 MD</span>
-            <strong>选择语言和导出路径</strong>
+            <span>导出条目</span>
+            <strong>每个条目包含一个 Markdown 和关联资源</strong>
           </div>
           <button aria-label="关闭" disabled={busy} onClick={onClose}>
             <X size={16} />
@@ -5730,25 +5876,10 @@ function ExportMarkdownDialog({
           <section className="export-section">
             <div className="export-section-heading">
               <span>语言</span>
-              <div className="dialog-heading-actions">
-                <button
-                  disabled={busy}
-                  onClick={() =>
-                    setSelectedLanguages(
-                      supportedLanguages.map((item) => item.code),
-                    )
-                  }
-                >
-                  全选
-                </button>
-                <button disabled={busy} onClick={() => setSelectedLanguages([])}>
-                  清空
-                </button>
-              </div>
             </div>
             <div className="export-language-list">
               {supportedLanguages.map((language) => {
-                const checked = selectedLanguages.includes(language.code);
+                const checked = selectedLanguage === language.code;
                 const maybeEmpty = emptyLanguages[language.code];
                 return (
                   <label
@@ -5758,8 +5889,9 @@ function ExportMarkdownDialog({
                     <input
                       checked={checked}
                       disabled={busy}
-                      type="checkbox"
-                      onChange={() => toggleLanguage(language.code)}
+                      name="entry-export-language"
+                      type="radio"
+                      onChange={() => setSelectedLanguage(language.code)}
                     />
                     <span
                       aria-hidden="true"
@@ -5806,6 +5938,204 @@ function ExportMarkdownDialog({
           >
             <Download size={16} />
             {busy ? "导出中" : "开始导出"}
+          </button>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function WikiV2ExportDialog({
+  entries,
+  libraryDir,
+  navigationLinks,
+  onClose,
+  onExport,
+  onStatus,
+  open,
+  templates,
+}: {
+  entries: KnowledgeEntry[];
+  libraryDir: string;
+  navigationLinks: NavigationLinksFile;
+  onClose: () => void;
+  onExport: (exportDir: string) => Promise<boolean>;
+  onStatus: (status: Status) => void;
+  open: boolean;
+  templates: KnowledgeTemplate[];
+}) {
+  const [identity, setIdentity] = useState<WikiV2IdentityStatus>();
+  const [exportDir, setExportDir] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [loadingIdentity, setLoadingIdentity] = useState(false);
+  const [localError, setLocalError] = useState("");
+  const preparation = useMemo(
+    () =>
+      open
+        ? prepareWikiV2Export({ entries, navigationLinks, templates })
+        : undefined,
+    [entries, navigationLinks, open, templates],
+  );
+
+  useEffect(() => {
+    if (!open || !libraryDir) return;
+    setExportDir("");
+    setLocalError("");
+    setLoadingIdentity(true);
+    void inspectWikiV2Identity(libraryDir)
+      .then(setIdentity)
+      .catch((error) => setLocalError(String(error)))
+      .finally(() => setLoadingIdentity(false));
+  }, [libraryDir, open]);
+
+  if (!open || !preparation) return null;
+
+  const entryKeys = new Set<string>();
+  const assetPaths = new Set<string>();
+  for (const locale of preparation.request.locales) {
+    for (const article of locale.articles) {
+      entryKeys.add(article.entryKey);
+      for (const asset of article.assets) assetPaths.add(asset.sourcePath);
+    }
+  }
+  const canExport =
+    identity?.ready &&
+    Boolean(exportDir.trim()) &&
+    preparation.errors.length === 0 &&
+    !busy;
+
+  async function handleMigrate() {
+    setLocalError("");
+    setBusy(true);
+    try {
+      const selected = await chooseWikiIdSeedFile();
+      if (!selected) return;
+      const next = await migrateWikiV2Identity(
+        libraryDir,
+        selected.text,
+        wikiV2MigrationEntries(templates, entries),
+      );
+      setIdentity(next);
+      onStatus({
+        tone: "ok",
+        text: `身份迁移完成：${next.identityCount} 条身份记录。`,
+      });
+    } catch (error) {
+      setLocalError(String(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleChooseDirectory() {
+    setLocalError("");
+    try {
+      const selected = await chooseExportDirectory();
+      if (selected) setExportDir(selected);
+    } catch (error) {
+      setLocalError(String(error));
+    }
+  }
+
+  async function handleConfirm() {
+    if (!canExport) return;
+    setBusy(true);
+    const ok = await onExport(exportDir.trim());
+    setBusy(false);
+    if (ok) onClose();
+  }
+
+  return (
+    <div
+      className="export-dialog-overlay"
+      onMouseDown={(event) => {
+        if (!busy && event.target === event.currentTarget) onClose();
+      }}
+    >
+      <section aria-label="Unity Exporter V2" className="export-dialog wiki-v2-dialog" role="dialog">
+        <div className="export-dialog-header">
+          <div>
+            <span>完整快照</span>
+            <strong>Unity Exporter V2</strong>
+          </div>
+          <button aria-label="关闭" disabled={busy} onClick={onClose}>
+            <X size={16} />
+          </button>
+        </div>
+        <div className="export-dialog-content">
+          <section className="export-section">
+            <div className="export-section-heading">
+              <span>身份表</span>
+              {!loadingIdentity && !identity?.ready && (
+                <button disabled={busy} onClick={() => void handleMigrate()}>
+                  <Upload size={16} />
+                  选择 Seed 并迁移
+                </button>
+              )}
+            </div>
+            <div className={`wiki-v2-status ${identity?.ready ? "ready" : "blocked"}`}>
+              {loadingIdentity ? <RefreshCw size={18} /> : identity?.ready ? <ShieldCheck size={18} /> : <AlertCircle size={18} />}
+              <div>
+                <strong>
+                  {loadingIdentity
+                    ? "正在检查身份表"
+                    : identity?.ready
+                      ? `已就绪 · ${identity.activeCount}/${identity.identityCount}`
+                      : "等待 WikiIdSeed.json"}
+                </strong>
+                <span>{identity?.path ?? "exporter-v2/identities.json"}</span>
+              </div>
+            </div>
+          </section>
+
+          <section className="export-section">
+            <div className="export-section-heading">
+              <span>语言快照</span>
+              <strong>
+                {entryKeys.size} 个条目 · {assetPaths.size} 个资源 · 分类 {preparation.categoryCounts.level1}/
+                {preparation.categoryCounts.level2}/{preparation.categoryCounts.level3}
+              </strong>
+            </div>
+            <div className="wiki-v2-locale-grid">
+              {wikiV2Locales.map(({ locale }) => {
+                const packageDraft = preparation.request.locales.find((item) => item.locale === locale);
+                return (
+                  <div key={locale}>
+                    <strong>{locale}</strong>
+                    <span>{packageDraft?.articles.length ?? 0}</span>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          <section className="export-section">
+            <div className="export-section-heading"><span>输出父目录</span></div>
+            <div className="export-path-row">
+              <div>
+                <span>导出到</span>
+                <strong>{exportDir || "尚未选择"}</strong>
+              </div>
+              <button disabled={busy} onClick={() => void handleChooseDirectory()}>
+                <FolderOpen size={16} />
+                选择路径
+              </button>
+            </div>
+          </section>
+
+          {(preparation.errors.length > 0 || preparation.warnings.length > 0) && (
+            <div className="wiki-v2-messages">
+              {preparation.errors.map((message) => <p className="error" key={message}>{message}</p>)}
+              {preparation.warnings.map((message) => <p key={message}>{message}</p>)}
+            </div>
+          )}
+          {localError && <p className="export-error">{localError}</p>}
+        </div>
+        <div className="export-dialog-actions">
+          <button disabled={busy} onClick={onClose}>取消</button>
+          <button className="setting-primary" disabled={!canExport} onClick={() => void handleConfirm()}>
+            <Boxes size={16} />
+            发布十语言快照
           </button>
         </div>
       </section>
@@ -6166,7 +6496,9 @@ function DeleteConfirmationDialog({
     ? "这个知识类型还没有保存，放弃后当前编辑内容会丢失。"
     : isTemplate && confirmation.relatedCount
       ? `同时会永久删除该类型下的 ${confirmation.relatedCount} 个条目。`
-      : "删除后无法恢复。";
+      : confirmation.kind === "entry"
+        ? "删除后会从 Unity V2 完整快照中移除并保留身份墓碑；仍需查阅的旧内容请改为“已弃用”。"
+        : "删除后无法恢复。";
   return (
     <div className="delete-confirm-overlay">
       <section
@@ -6649,6 +6981,52 @@ function NavigationLinksDialog({
     }
   }
 
+  async function importDraft() {
+    setBusy(true);
+    try {
+      const selected = await chooseNavigationLinksFile();
+      if (!selected) return;
+      const next = parseNavigationLinksFile(selected.text);
+      if (
+        draft.rules.length > 0 &&
+        !window.confirm("导入会替换当前编辑中的链接表，是否继续？")
+      ) {
+        return;
+      }
+      setDraft(next);
+      setSelectedRuleId(next.rules[0]?.id ?? "");
+      onStatus({
+        tone: "ok",
+        text: `已从 ${selected.fileName} 导入 ${next.rules.length} 条规则，保存后生效。`,
+      });
+    } catch (error) {
+      onStatus({ tone: "warn", text: String(error) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function exportDraft() {
+    setBusy(true);
+    try {
+      const fileName = "navigation-links.json";
+      const path = await chooseExportFile(fileName, "导出导航链接表", "json");
+      if (!path) return;
+      const content = serializeNavigationLinksFile(draft);
+      await saveExportFile(
+        path,
+        fileName,
+        new TextEncoder().encode(content),
+        "application/json;charset=utf-8",
+      );
+      onStatus({ tone: "ok", text: `链接表已导出到 ${path}` });
+    } catch (error) {
+      onStatus({ tone: "warn", text: String(error) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div
       className="navigation-links-overlay"
@@ -6663,6 +7041,14 @@ function NavigationLinksDialog({
             <strong>链接规则</strong>
           </div>
           <div className="button-row">
+            <button disabled={busy} onClick={() => void importDraft()}>
+              <Upload size={16} />
+              导入
+            </button>
+            <button disabled={busy} onClick={() => void exportDraft()}>
+              <Download size={16} />
+              导出
+            </button>
             <button disabled={!entries.length || busy} onClick={addRule}>
               <Plus size={16} />
               新增规则
@@ -8317,6 +8703,7 @@ function EntryEditor({
   onSave,
   onSelectLanguage,
   onStatus,
+  onUpdateExportMetadata,
   onUpdateGroups,
   onUpdateValue,
   template,
@@ -8337,6 +8724,9 @@ function EntryEditor({
   onSave: () => void;
   onSelectLanguage: (language: LanguageCode) => void;
   onStatus: (status: Status) => void;
+  onUpdateExportMetadata: (
+    patch: Pick<KnowledgeEntry, "exportStatus" | "exportSortOrder">,
+  ) => void;
   onUpdateGroups: (groupIds: string[]) => void;
   onUpdateValue: (fieldId: string, value: unknown) => void;
   template?: KnowledgeTemplate;
@@ -8419,6 +8809,41 @@ function EntryEditor({
           </div>
         </div>
         <div className="field-stack">
+          <div className="entry-export-settings">
+            <label>
+              <span>Unity 发布状态</span>
+              <select
+                value={entry.exportStatus ?? ""}
+                onChange={(event) =>
+                  onUpdateExportMetadata({
+                    exportStatus: event.target.value
+                      ? (event.target.value as WikiExportStatus)
+                      : undefined,
+                  })
+                }
+              >
+                <option value="">自动</option>
+                <option value="published">正常发布</option>
+                <option value="maintenance">维护中</option>
+                <option value="deprecated">已弃用</option>
+              </select>
+            </label>
+            <label>
+              <span>Unity 排序值</span>
+              <input
+                step="1"
+                type="number"
+                value={entry.exportSortOrder ?? ""}
+                onChange={(event) =>
+                  onUpdateExportMetadata({
+                    exportSortOrder: event.target.value
+                      ? Math.trunc(Number(event.target.value))
+                      : undefined,
+                  })
+                }
+              />
+            </label>
+          </div>
           <EntryGroupsInput
             entry={entry}
             fallbackLanguage={fallbackLanguage}
@@ -8458,7 +8883,7 @@ function EntryEditor({
             />
             <button onClick={onExport}>
               <Download size={16} />
-              导出 MD
+              导出条目
             </button>
             <button
               className={previewFullscreen ? "fullscreen-exit-button" : undefined}
@@ -8538,6 +8963,7 @@ function EntryEditor({
                     ? [remarkGfm, navigationRemarkPlugin]
                     : [remarkGfm]
                 }
+                urlTransform={markdownPreviewUrlTransform}
               >
                 {segment.content}
               </ReactMarkdown>
@@ -8554,6 +8980,13 @@ function EntryEditor({
       )}
     </div>
   );
+}
+
+function markdownPreviewUrlTransform(url: string) {
+  if (/^data:image\/(?:png|jpeg|webp|gif|svg\+xml);base64,/i.test(url)) {
+    return url;
+  }
+  return defaultUrlTransform(url);
 }
 
 function MarkdownTileSize({ value }: { value: TileSizeValue }) {
@@ -8607,6 +9040,7 @@ function MarkdownRichImage({
   value: RichImageValue;
 }) {
   const [frameIndex, setFrameIndex] = useState(0);
+  const [originalPreviewOpen, setOriginalPreviewOpen] = useState(false);
   const [stopped, setStopped] = useState(false);
   const [sources, setSources] = useState<string[]>([]);
   const frames = value.frames;
@@ -8638,8 +9072,18 @@ function MarkdownRichImage({
 
   useEffect(() => {
     setFrameIndex(0);
+    setOriginalPreviewOpen(false);
     setStopped(false);
   }, [framesKey, value.fps, value.loop, value.mode]);
+
+  useEffect(() => {
+    if (!originalPreviewOpen) return undefined;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOriginalPreviewOpen(false);
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [originalPreviewOpen]);
 
   useEffect(() => {
     if (
@@ -8666,19 +9110,36 @@ function MarkdownRichImage({
 
   const imageSrc = sources[frameIndex] ?? "";
   if (!imageSrc) return null;
+  const RootElement = showCaption ? "figure" : "span";
 
   return (
-    <figure className="markdown-rich-image">
-      <div className="markdown-rich-image-stage">
+    <RootElement className="markdown-rich-image">
+      <button
+        aria-label="查看原图"
+        className="markdown-rich-image-stage"
+        onClick={() => setOriginalPreviewOpen(true)}
+        title="查看原图"
+        type="button"
+      >
         <img alt={alt} src={imageSrc} />
-      </div>
+      </button>
+      {originalPreviewOpen && (
+        <button
+          aria-label="关闭原图预览"
+          className="markdown-image-original-preview"
+          onClick={() => setOriginalPreviewOpen(false)}
+          type="button"
+        >
+          <img alt={alt} src={imageSrc} />
+        </button>
+      )}
       {showCaption && value.mode === "sequence" && sources.length > 1 && (
         <figcaption>
           {frameIndex + 1} / {sources.length} · {value.fps} FPS ·{" "}
           {value.loop ? "重播" : "不重播"}
         </figcaption>
       )}
-    </figure>
+    </RootElement>
   );
 }
 
@@ -8847,12 +9308,26 @@ function FieldInput({
     </label>
   );
 
-  if (field.type === "textarea" || field.type === "markdown") {
+  if (field.type === "markdown") {
+    return (
+      <MarkdownFieldInput
+        entryId={entryId}
+        field={field}
+        label={label}
+        libraryDir={libraryDir}
+        onChange={onChange}
+        onStatus={onStatus}
+        templateId={templateId}
+        value={String(value ?? "")}
+      />
+    );
+  }
+
+  if (field.type === "textarea") {
     return (
       <div className="form-field">
         {label}
         <textarea
-          className={field.type === "markdown" ? "large-textarea" : ""}
           placeholder={field.placeholder}
           value={String(value ?? "")}
           onChange={(event) => onChange(event.target.value)}
@@ -9000,6 +9475,96 @@ function FieldInput({
           )
         }
       />
+    </div>
+  );
+}
+
+function MarkdownFieldInput({
+  entryId,
+  field,
+  label,
+  libraryDir,
+  onChange,
+  onStatus,
+  templateId,
+  value,
+}: {
+  entryId: string;
+  field: FieldDefinition;
+  label: ReactNode;
+  libraryDir: string;
+  onChange: (value: unknown) => void;
+  onStatus: (status: Status) => void;
+  templateId: string;
+  value: string;
+}) {
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const [uploading, setUploading] = useState(false);
+
+  async function handleInsertImages() {
+    const textarea = textareaRef.current;
+    const selectionStart = textarea?.selectionStart ?? value.length;
+    const selectionEnd = textarea?.selectionEnd ?? selectionStart;
+    setUploading(true);
+    try {
+      const imported = await importEntryImages(
+        libraryDir,
+        templateId,
+        entryId,
+        field.id,
+        true,
+      );
+      if (!imported.length) return;
+      const paths = imported.map((path) =>
+        entryMarkdownImagePath(path, templateId, entryId),
+      );
+      const next = insertMarkdownImages(
+        value,
+        selectionStart,
+        selectionEnd,
+        paths,
+      );
+      onChange(next.value);
+      window.requestAnimationFrame(() => {
+        textareaRef.current?.focus();
+        textareaRef.current?.setSelectionRange(
+          next.selectionStart,
+          next.selectionEnd,
+        );
+      });
+      onStatus({
+        tone: "ok",
+        text: `已在正文中插入 ${imported.length} 张图片。`,
+      });
+    } catch (error) {
+      onStatus({ tone: "warn", text: `正文图片导入失败：${String(error)}` });
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  return (
+    <div className="form-field markdown-field-input">
+      {label}
+      <div className="markdown-field-editor">
+        <div className="markdown-field-toolbar">
+          <button
+            disabled={!libraryDir || uploading}
+            onClick={() => void handleInsertImages()}
+            title="在光标处插入图片"
+            type="button"
+          >
+            <ImagePlus size={16} />
+            {uploading ? "导入中" : "插入图片"}
+          </button>
+        </div>
+        <textarea
+          ref={textareaRef}
+          placeholder={field.placeholder}
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+        />
+      </div>
     </div>
   );
 }
@@ -9952,11 +10517,7 @@ function TemplateDesigner({
                       })
                     }
                   />
-                  {fieldSupportedByExport(field, "excel")
-                    ? "允许导出"
-                    : fieldSupportedByExport(field, "docx")
-                      ? "允许导出（仅 Docx）"
-                      : "不可导出"}
+                  允许导出
                 </label>
                 {isChoiceField(field) && (
                   <label className="wide">

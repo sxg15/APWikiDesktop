@@ -111,12 +111,16 @@ export interface KnowledgeEntry {
   templateId: string;
   title: string;
   groupIds?: string[];
+  exportStatus?: WikiExportStatus;
+  exportSortOrder?: number;
   values: Record<string, unknown>;
   translations?: Partial<Record<LanguageCode, KnowledgeEntryTranslation>>;
   createdAt: string;
   updatedAt: string;
   updatedBy?: string;
 }
+
+export type WikiExportStatus = "published" | "maintenance" | "deprecated";
 
 export type StateMachineSourceScope = "local" | "network" | "both";
 
@@ -466,6 +470,8 @@ export interface ProgressTask {
   message: string;
   done: boolean;
   failed: boolean;
+  cancellable?: boolean;
+  cancelled?: boolean;
   updatedAt: number;
 }
 

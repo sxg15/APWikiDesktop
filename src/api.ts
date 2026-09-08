@@ -3,6 +3,10 @@ import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type { AiProposalAsset } from "./aiProposals";
 import type {
+  WikiV2ExportRequest,
+  WikiV2MigrationEntry,
+} from "./wikiExporterV2";
+import type {
   AppSettings,
   AuthSession,
   AuthUser,
@@ -383,14 +387,59 @@ export async function saveSettings(settings: AppSettings) {
   localStorage.setItem(settingsKey, JSON.stringify(settings));
 }
 
+export interface WikiV2IdentityStatus {
+  ready: boolean;
+  identityCount: number;
+  activeCount: number;
+  bootstrapCompletedAtUtc?: string;
+  path: string;
+}
+
+export interface WikiV2ExportResult {
+  exportId: string;
+  exportRoot: string;
+  localeCount: number;
+  articleCount: number;
+  assetCount: number;
+  omittedArticleCount: number;
+  categoryReport: {
+    level1: number;
+    level2: number;
+    level3: number;
+    orphanCategories: number;
+    cyclicCategories: number;
+    overDepthCategories: number;
+    missingArticleCategories: number;
+    changedArticleCategories: string[];
+    articleIdChanges: number;
+    sourceKeyChanges: number;
+  };
+  warnings: string[];
+  logPath: string;
+}
+
 export async function chooseAiProposalFile() {
   if (isRemoteMode()) throw new Error("AI 提案审核仅支持本地资料库。");
+  return chooseJsonTextFile("选择 AI 提案文件");
+}
+
+export async function chooseNavigationLinksFile() {
+  if (isRemoteMode()) throw new Error("导航链接表仅支持本地资料库。");
+  return chooseJsonTextFile("选择导航链接表文件");
+}
+
+export async function chooseWikiIdSeedFile() {
+  if (isRemoteMode()) throw new Error("Unity Wiki 身份迁移仅支持本地资料库。");
+  return chooseJsonTextFile("选择 WikiIdSeed.json");
+}
+
+async function chooseJsonTextFile(title: string) {
   if (isTauri()) {
     const selected = await open({
       directory: false,
       filters: [{ name: "JSON", extensions: ["json"] }],
       multiple: false,
-      title: "选择 AI 提案文件",
+      title,
     });
     if (typeof selected !== "string") return undefined;
     const [file] = await invoke<ExternalFile[]>("read_external_files", {
@@ -1018,32 +1067,84 @@ export async function deleteEntry(
   );
 }
 
-export async function exportEntryMarkdown(
+export async function exportEntryPackage(
   libraryDir: string,
   templateId: string,
   entryId: string,
+  folderNames: string[],
   fileName: string,
   markdown: string,
-  exportDir?: string,
+  assetPaths: string[],
+  exportDir: string,
 ) {
   if (!isRemoteMode() && isTauri()) {
-    return invoke<string>("export_entry_markdown", {
-      exportDir,
-      libraryDir,
-      templateId,
+    return invoke<string>("export_entry_package", {
+      assetPaths,
       entryId,
+      exportDir,
       fileName,
+      folderNames,
+      libraryDir,
       markdown,
+      templateId,
     });
   }
-  const blob = new Blob([markdown], { type: "text/markdown;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = fileName;
-  anchor.click();
-  URL.revokeObjectURL(url);
-  return exportDir ? `${exportDir}/${fileName}` : fileName;
+  throw new Error("完整条目导出仅支持桌面本地资料库模式。");
+}
+
+export async function inspectWikiV2Identity(libraryDir: string) {
+  if (isRemoteMode() || !isTauri()) {
+    throw new Error("Unity Exporter V2 仅支持桌面本地资料库模式。");
+  }
+  return invoke<WikiV2IdentityStatus>("inspect_wiki_v2_identity", { libraryDir });
+}
+
+export async function migrateWikiV2Identity(
+  libraryDir: string,
+  seedJson: string,
+  entries: WikiV2MigrationEntry[],
+) {
+  if (isRemoteMode() || !isTauri()) {
+    throw new Error("Unity Wiki 身份迁移仅支持桌面本地资料库模式。");
+  }
+  return invoke<WikiV2IdentityStatus>("migrate_wiki_v2_identity", {
+    entries,
+    libraryDir,
+    seedJson,
+  });
+}
+
+export async function exportWikiV2(
+  libraryDir: string,
+  exportDir: string,
+  taskId: string,
+  request: WikiV2ExportRequest,
+  onProgress?: (task: ProgressTask) => void,
+) {
+  if (isRemoteMode() || !isTauri()) {
+    throw new Error("Unity Exporter V2 仅支持桌面本地资料库模式。");
+  }
+  const unlisten = onProgress
+    ? await listen<ProgressEventPayload>(progressEventName, (event) => {
+        if (event.payload.taskId !== taskId) return;
+        onProgress({ ...makeProgressTask(event.payload), cancellable: !event.payload.done });
+      })
+    : undefined;
+  try {
+    return await invoke<WikiV2ExportResult>("export_wiki_v2", {
+      exportDir,
+      libraryDir,
+      request,
+      taskId,
+    });
+  } finally {
+    unlisten?.();
+  }
+}
+
+export async function cancelWikiV2Export(taskId: string) {
+  if (!isTauri()) return;
+  await invoke("cancel_wiki_v2_export", { taskId });
 }
 
 export async function saveExportFile(

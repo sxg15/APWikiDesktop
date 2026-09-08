@@ -1,4 +1,5 @@
 use base64::{engine::general_purpose, Engine as _};
+use chrono::{SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -9,12 +10,20 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc, Arc, Mutex,
+        mpsc, Arc, Mutex, OnceLock,
     },
     thread,
     time::{SystemTime, UNIX_EPOCH},
 };
 use tauri::{Emitter, Window};
+use uuid::{Uuid, Version};
+
+mod wiki_exporter_v2;
+use wiki_exporter_v2::{
+    cancel_wiki_v2_export, export_wiki_v2, inspect_wiki_v2_identity,
+    migrate_wiki_v2_identity, wiki_v2_ensure_entry_identity, wiki_v2_mark_entry_deleted,
+    wiki_v2_mark_template_deleted,
+};
 
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -136,9 +145,189 @@ struct AiProposalAssetImport {
     size: u64,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WikiV2IdentityRecord {
+    entry_key: String,
+    template_id: String,
+    entry_id: String,
+    article_id: String,
+    source_key: String,
+    created_at_utc: String,
+    original_path: String,
+    deleted: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WikiV2IdentityRegistry {
+    schema_version: u32,
+    bootstrap_completed_at_utc: String,
+    identities: Vec<WikiV2IdentityRecord>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WikiV2IdentityStatus {
+    ready: bool,
+    identity_count: usize,
+    active_count: usize,
+    bootstrap_completed_at_utc: Option<String>,
+    path: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WikiV2MigrationEntry {
+    entry_key: String,
+    template_id: String,
+    entry_id: String,
+    #[serde(default)]
+    created_at: String,
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    category_id: String,
+    #[serde(default)]
+    signature: String,
+    #[serde(default)]
+    legacy_markdown: String,
+    legacy_paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WikiV2ExportRequest {
+    generator_version: String,
+    locales: Vec<WikiV2LocaleDraft>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WikiV2LocaleDraft {
+    locale: String,
+    fallback_locale: String,
+    categories: Vec<WikiV2Category>,
+    articles: Vec<WikiV2ArticleDraft>,
+    omitted_articles: usize,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WikiV2Category {
+    id: String,
+    parent_id: String,
+    name: String,
+    order: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WikiV2ArticleDraft {
+    entry_key: String,
+    kind: String,
+    category_id: String,
+    title: String,
+    aliases: Vec<String>,
+    status: String,
+    signature: String,
+    sort_order: i64,
+    metadata: WikiV2Metadata,
+    markdown: String,
+    assets: Vec<WikiV2AssetDraft>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct WikiV2Metadata {
+    execution_scope: String,
+    is_async: bool,
+    return_types: Vec<String>,
+    tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WikiV2AssetDraft {
+    token: String,
+    source_path: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WikiV2Manifest {
+    schema_version: u32,
+    export_id: String,
+    exported_at_utc: String,
+    locale: String,
+    fallback_locale: String,
+    generator_version: String,
+    categories: Vec<WikiV2Category>,
+    articles: Vec<WikiV2ManifestArticle>,
+    assets: Vec<WikiV2ManifestAsset>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WikiV2ManifestArticle {
+    id: String,
+    source_key: String,
+    kind: String,
+    category_id: String,
+    title: String,
+    aliases: Vec<String>,
+    status: String,
+    signature: String,
+    sort_order: i64,
+    metadata: WikiV2Metadata,
+    markdown_path: String,
+    content_sha256: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WikiV2ManifestAsset {
+    id: String,
+    path: String,
+    media_type: String,
+    sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WikiV2CategoryReport {
+    level1: usize,
+    level2: usize,
+    level3: usize,
+    orphan_categories: usize,
+    cyclic_categories: usize,
+    over_depth_categories: usize,
+    missing_article_categories: usize,
+    changed_article_categories: Vec<String>,
+    article_id_changes: usize,
+    source_key_changes: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WikiV2ExportResult {
+    export_id: String,
+    export_root: String,
+    locale_count: usize,
+    article_count: usize,
+    asset_count: usize,
+    omitted_article_count: usize,
+    category_report: WikiV2CategoryReport,
+    warnings: Vec<String>,
+    log_path: String,
+}
+
 const DEFAULT_LANGUAGE: &str = "zh";
-const SUPPORTED_LANGUAGES: [&str; 9] = ["zh", "en", "ja", "ko", "it", "es", "de", "pt", "ru"];
+const SUPPORTED_LANGUAGES: [&str; 10] = [
+    "zh", "en", "ja", "ko", "it", "es", "de", "pt-PT", "pt-BR", "ru",
+];
 const PROGRESS_EVENT: &str = "apwiki-progress";
+static WIKI_V2_CANCELLED_TASKS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 
 type ProgressReporter<'a> = Option<&'a dyn Fn(&str, usize, usize, String, bool, bool)>;
 
@@ -342,11 +531,12 @@ fn delete_template(library_dir: String, template_id: String) -> Result<(), Strin
         fs::remove_dir_all(&template_folder)
             .map_err(|error| format!("Failed to delete {:?}: {error}", template_folder))?;
     }
-    let entries = root.join("entries").join(template_id);
+    let entries = root.join("entries").join(&template_id);
     if entries.exists() {
         fs::remove_dir_all(&entries)
             .map_err(|error| format!("Failed to delete {:?}: {error}", entries))?;
     }
+    wiki_v2_mark_template_deleted(&root, &template_id)?;
     mark_library_initialized(&root)?;
     Ok(())
 }
@@ -641,6 +831,7 @@ fn save_entry(library_dir: String, entry: Value) -> Result<(), String> {
         fs::remove_file(&legacy_path)
             .map_err(|error| format!("Failed to delete {:?}: {error}", legacy_path))?;
     }
+    wiki_v2_ensure_entry_identity(&root, &entry)?;
     mark_library_initialized(&root)
 }
 
@@ -656,40 +847,99 @@ fn delete_entry(library_dir: String, template_id: String, entry_id: String) -> R
     }
     let path = root
         .join("entries")
-        .join(template_id)
+        .join(&template_id)
         .join(format!("{entry_id}.json"));
     if path.exists() {
         fs::remove_file(&path).map_err(|error| format!("Failed to delete {:?}: {error}", path))?;
     }
+    wiki_v2_mark_entry_deleted(&root, &template_id, &entry_id)?;
     Ok(())
 }
 
 #[tauri::command]
-fn export_entry_markdown(
+async fn export_entry_package(
     library_dir: String,
     template_id: String,
     entry_id: String,
+    folder_names: Vec<String>,
     file_name: String,
     markdown: String,
-    export_dir: Option<String>,
+    asset_paths: Vec<String>,
+    export_dir: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        export_entry_package_blocking(
+            library_dir,
+            template_id,
+            entry_id,
+            folder_names,
+            file_name,
+            markdown,
+            asset_paths,
+            export_dir,
+        )
+    })
+    .await
+    .map_err(|error| format!("Entry export worker failed: {error}"))?
+}
+
+fn export_entry_package_blocking(
+    library_dir: String,
+    template_id: String,
+    entry_id: String,
+    folder_names: Vec<String>,
+    file_name: String,
+    markdown: String,
+    asset_paths: Vec<String>,
+    export_dir: String,
 ) -> Result<String, String> {
     validate_id(&template_id)?;
     validate_id(&entry_id)?;
-    let safe_name = sanitize_file_name(&file_name, &entry_id);
-    let path = if let Some(export_dir) = export_dir.filter(|value| !value.trim().is_empty()) {
-        let export_dir = PathBuf::from(export_dir);
-        fs::create_dir_all(&export_dir)
-            .map_err(|error| format!("Failed to create {:?}: {error}", export_dir))?;
-        export_dir.join(safe_name)
-    } else {
-        let root = ensure_library(&library_dir)?;
-        let entry_dir = root.join("entries").join(template_id).join(&entry_id);
-        fs::create_dir_all(&entry_dir)
-            .map_err(|error| format!("Failed to create {:?}: {error}", entry_dir))?;
-        entry_dir.join(safe_name)
-    };
-    fs::write(&path, markdown).map_err(|error| format!("Failed to write {:?}: {error}", path))?;
-    Ok(path.to_string_lossy().to_string())
+    if folder_names.is_empty() || folder_names.len() > 2 {
+        return Err("Export folder path must contain one or two names.".to_string());
+    }
+    let library_root = ensure_library(&library_dir)?
+        .canonicalize()
+        .map_err(|error| format!("Failed to resolve library: {error}"))?;
+    let assets = resolve_entry_export_assets(
+        &library_root, &template_id, &entry_id, asset_paths,
+    )?;
+    let export_root = PathBuf::from(export_dir);
+    fs::create_dir_all(&export_root)
+        .map_err(|error| format!("Failed to create {:?}: {error}", export_root))?;
+    let export_root = export_root
+        .canonicalize()
+        .map_err(|error| format!("Failed to resolve export directory: {error}"))?;
+    let mut output = export_root.clone();
+    for (index, name) in folder_names.iter().enumerate() {
+        output.push(sanitize_export_folder_name(name, &format!("entry-{}", index + 1)));
+    }
+    fs::create_dir_all(&output)
+        .map_err(|error| format!("Failed to create {:?}: {error}", output))?;
+    let output = output
+        .canonicalize()
+        .map_err(|error| format!("Failed to resolve export folder: {error}"))?;
+    if !output.starts_with(&export_root) {
+        return Err("Export folder escaped the selected directory.".to_string());
+    }
+    let markdown_path = output.join(sanitize_file_name(&file_name, "entry.md"));
+    fs::write(&markdown_path, markdown)
+        .map_err(|error| format!("Failed to write {:?}: {error}", markdown_path))?;
+    for (source, relative) in assets {
+        let destination = output.join(&relative);
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| format!("Failed to create {:?}: {error}", parent))?;
+            let parent = parent.canonicalize()
+                .map_err(|error| format!("Failed to resolve {:?}: {error}", parent))?;
+            if !parent.starts_with(&output) {
+                return Err(format!("Asset destination escaped export folder: {:?}", relative));
+            }
+        }
+        fs::copy(&source, &destination)
+            .map_err(|error| format!("Failed to copy {:?}: {error}", source))?;
+    }
+    Ok(output.to_string_lossy().to_string())
 }
 
 #[tauri::command]
@@ -1247,7 +1497,11 @@ pub fn run() {
             read_external_files,
             save_entry,
             delete_entry,
-            export_entry_markdown,
+            inspect_wiki_v2_identity,
+            migrate_wiki_v2_identity,
+            export_wiki_v2,
+            cancel_wiki_v2_export,
+            export_entry_package,
             save_export_file,
             save_navigation_links,
             load_source_update_runs,
@@ -2353,7 +2607,14 @@ fn file_name_string(path: &Path) -> Option<String> {
 }
 
 fn language_code_from_path(path: &Path) -> Option<String> {
-    file_stem_string(path).filter(|language| is_supported_language(language))
+    let language = file_stem_string(path)?;
+    if language == "pt" {
+        Some("pt-PT".to_string())
+    } else if is_supported_language(&language) {
+        Some(language)
+    } else {
+        None
+    }
 }
 
 fn json_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
@@ -2739,7 +3000,23 @@ fn apply_language_files(
     dir: &Path,
     default_keys: &[&str],
 ) -> Result<(), String> {
-    for file in json_files(dir)? {
+    let files = json_files(dir)?;
+    let legacy_pt = dir.join("pt.json");
+    let regional_pt = dir.join("pt-PT.json");
+    if legacy_pt.exists() && regional_pt.exists() {
+        let legacy: Value = read_json(&legacy_pt)?;
+        let regional: Value = read_json(&regional_pt)?;
+        if legacy != regional {
+            return Err(format!(
+                "Conflicting legacy pt.json and pt-PT.json in {:?}.",
+                dir
+            ));
+        }
+    }
+    for file in files {
+        if file == legacy_pt && regional_pt.exists() {
+            continue;
+        }
         let Some(language) = language_code_from_path(&file) else {
             continue;
         };
@@ -3098,6 +3375,49 @@ fn sanitize_file_name(file_name: &str, fallback: &str) -> String {
     safe
 }
 
+fn sanitize_export_folder_name(name: &str, fallback: &str) -> String {
+    let safe = name
+        .trim()
+        .chars()
+        .map(|ch| match ch {
+            '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            _ => ch,
+        })
+        .collect::<String>();
+    let safe = safe.trim_matches([' ', '.']);
+    if safe.is_empty() { fallback.to_string() } else { safe.to_string() }
+}
+
+fn resolve_entry_export_assets(
+    library_root: &Path,
+    template_id: &str,
+    entry_id: &str,
+    asset_paths: Vec<String>,
+) -> Result<Vec<(PathBuf, PathBuf)>, String> {
+    if asset_paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let entry_root = library_root
+        .join("entries")
+        .join(template_id)
+        .join(entry_id)
+        .canonicalize()
+        .map_err(|error| format!("Failed to resolve entry assets: {error}"))?;
+    let mut assets = Vec::new();
+    for asset_path in HashSet::<String>::from_iter(asset_paths) {
+        let source = library_root.join(&asset_path).canonicalize()
+            .map_err(|error| format!("Failed to resolve asset {asset_path}: {error}"))?;
+        if !source.is_file() || !source.starts_with(&entry_root) {
+            return Err(format!("Asset is outside the exported entry: {asset_path}"));
+        }
+        let relative = source.strip_prefix(&entry_root)
+            .map_err(|_| format!("Invalid entry asset: {asset_path}"))?
+            .to_path_buf();
+        assets.push((source, relative));
+    }
+    Ok(assets)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3190,25 +3510,7 @@ mod tests {
         )
         .expect("entry should be saved");
 
-        let exported = export_entry_markdown(
-            library_dir.clone(),
-            "tile".to_string(),
-            "entry-1".to_string(),
-            "攻击_近战_单体.md".to_string(),
-            "# 攻击_近战_单体".to_string(),
-            None,
-        )
-        .expect("markdown should be exported");
         let export_dir = root.join("selected-exports");
-        let custom_exported = export_entry_markdown(
-            library_dir.clone(),
-            "tile".to_string(),
-            "entry-1".to_string(),
-            "Melee Attack_en.md".to_string(),
-            "# Melee Attack".to_string(),
-            Some(export_dir.to_string_lossy().to_string()),
-        )
-        .expect("markdown should be exported to selected folder");
         let binary_export = save_export_file(
             root.join("selected-exports")
                 .join("wiki.xlsx")
@@ -3243,6 +3545,37 @@ mod tests {
         .expect("entry image should be imported");
         let frame_data_url = read_library_asset(library_dir.clone(), frame_assets[0].clone())
             .expect("entry image should be readable");
+        let asset_relative = Path::new(&frame_assets[0])
+            .strip_prefix(Path::new("entries").join("tile").join("entry-1"))
+            .expect("entry asset should have a relative export path")
+            .to_path_buf();
+        let package_markdown = format!(
+            "# 攻击\n\n![图标]({})",
+            asset_relative.to_string_lossy().replace('\\', "/")
+        );
+        let package_export = export_entry_package_blocking(
+            library_dir.clone(),
+            "tile".to_string(),
+            "entry-1".to_string(),
+            vec!["瓦片".to_string(), "攻击_近战_单体".to_string()],
+            "攻击_近战_单体.md".to_string(),
+            package_markdown.clone(),
+            frame_assets.clone(),
+            export_dir.to_string_lossy().to_string(),
+        )
+        .expect("entry package should be exported");
+        assert!(export_entry_package_blocking(
+            library_dir.clone(),
+            "tile".to_string(),
+            "entry-1".to_string(),
+            vec!["越界测试".to_string()],
+            "entry.md".to_string(),
+            "# Entry".to_string(),
+            vec![icon_asset.clone()],
+            export_dir.to_string_lossy().to_string(),
+        )
+        .is_err());
+        assert!(!export_dir.join("越界测试").exists());
 
         let loaded = load_library_state(library_dir, None).expect("library should load");
         assert_eq!(loaded.templates.len(), 1);
@@ -3254,12 +3587,6 @@ mod tests {
         assert_eq!(
             loaded.entries[0]["translations"]["en"]["title"],
             "Melee Attack"
-        );
-        assert!(PathBuf::from(exported).exists());
-        assert_eq!(PathBuf::from(&custom_exported).parent(), Some(export_dir.as_path()));
-        assert_eq!(
-            fs::read_to_string(&custom_exported).expect("custom export should be readable"),
-            "# Melee Attack"
         );
         assert_eq!(
             fs::read(binary_export).expect("binary export should be readable"),
@@ -3313,6 +3640,17 @@ mod tests {
         assert!(root.join(&frame_assets[0]).exists());
         assert!(frame_assets[0].starts_with("entries/tile/entry-1/assets/preview/"));
         assert!(frame_data_url.starts_with("data:image/svg+xml;base64,"));
+        let package_export = PathBuf::from(package_export);
+        assert_eq!(
+            fs::read_to_string(package_export.join("攻击_近战_单体.md"))
+                .expect("packaged markdown should be readable"),
+            package_markdown
+        );
+        assert_eq!(
+            fs::read(package_export.join(&asset_relative))
+                .expect("packaged asset should be readable"),
+            fs::read(root.join(&frame_assets[0])).expect("source asset should be readable")
+        );
 
         fs::remove_dir_all(root).expect("test library should be cleaned");
     }

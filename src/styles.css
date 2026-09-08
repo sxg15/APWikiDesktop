@@ -249,6 +249,7 @@ textarea {
 }
 
 .topbar-actions button,
+.topbar-export-all,
 .topbar-local-backups,
 .topbar-navigation-links,
 .topbar-ai-proposals,
@@ -268,6 +269,10 @@ textarea {
 
 .topbar-settings {
   min-width: 78px;
+}
+
+.topbar-export-all {
+  min-width: 104px;
 }
 
 .topbar-local-backups {
@@ -483,11 +488,13 @@ textarea {
   background: linear-gradient(#000 0 33%, #dd0000 33% 66%, #ffce00 66%);
 }
 
-.flag-pt {
+.flag-pt,
+.flag-pt-PT {
   background: linear-gradient(90deg, #006600 0 42%, #ff0000 42%);
 }
 
-.flag-pt::before {
+.flag-pt::before,
+.flag-pt-PT::before {
   position: absolute;
   top: 5px;
   left: 8px;
@@ -1653,6 +1660,10 @@ textarea {
   border-color: rgba(179, 71, 71, 0.36);
 }
 
+.progress-strip.cancelled {
+  border-color: rgba(120, 132, 136, 0.38);
+}
+
 .progress-strip + .progress-strip {
   border-top-left-radius: 0;
 }
@@ -1699,6 +1710,11 @@ textarea {
 .progress-strip.failed span,
 .progress-strip.failed small {
   color: var(--danger);
+}
+
+.progress-strip.cancelled span,
+.progress-strip.cancelled small {
+  color: var(--muted);
 }
 
 .unsaved-overlay {
@@ -1907,6 +1923,101 @@ textarea {
   gap: 18px;
   overflow: auto;
   padding: 18px;
+}
+
+.wiki-v2-dialog {
+  width: min(760px, calc(100vw - 48px));
+}
+
+.wiki-v2-status {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: 22px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel-soft);
+}
+
+.wiki-v2-status.ready {
+  border-color: rgba(25, 128, 89, 0.3);
+  color: #196f51;
+  background: #edf8f3;
+}
+
+.wiki-v2-status.blocked {
+  border-color: rgba(183, 124, 20, 0.32);
+  color: var(--warn);
+  background: #fff8ea;
+}
+
+.wiki-v2-status strong,
+.wiki-v2-status span {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wiki-v2-status span {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.wiki-v2-locale-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  border-top: 1px solid var(--line);
+  border-left: 1px solid var(--line);
+}
+
+.wiki-v2-locale-grid > div {
+  display: flex;
+  min-width: 0;
+  min-height: 38px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 9px;
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  background: var(--panel-soft);
+}
+
+.wiki-v2-locale-grid strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wiki-v2-locale-grid span {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.wiki-v2-messages {
+  display: grid;
+  max-height: 120px;
+  gap: 5px;
+  overflow: auto;
+  padding: 10px 12px;
+  border-left: 3px solid rgba(183, 124, 20, 0.42);
+  background: #fff8ea;
+}
+
+.wiki-v2-messages p {
+  margin: 0;
+  color: var(--warn);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.wiki-v2-messages p.error {
+  color: var(--danger);
 }
 
 .export-section {
@@ -2201,6 +2312,29 @@ textarea {
   padding: 18px;
 }
 
+.entry-export-settings {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 18px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel-soft);
+}
+
+.entry-export-settings label {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+}
+
+.entry-export-settings span {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
 .entry-group-box {
   display: grid;
   gap: 10px;
@@ -2279,8 +2413,37 @@ textarea {
   line-height: 1.6;
 }
 
-.large-textarea {
-  min-height: 140px;
+.markdown-field-editor {
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+
+.markdown-field-toolbar {
+  display: flex;
+  min-height: 42px;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 5px 7px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel-soft);
+}
+
+.markdown-field-toolbar button {
+  display: inline-flex;
+  height: 32px;
+  align-items: center;
+  gap: 7px;
+  padding: 0 10px;
+}
+
+.form-field .markdown-field-editor textarea {
+  display: block;
+  min-height: 280px;
+  border: 0;
+  border-radius: 0;
+  resize: vertical;
 }
 
 .inline-field {
@@ -2796,6 +2959,18 @@ textarea {
   content: "";
 }
 
+.flag-pt-BR {
+  background: #009b3a;
+}
+
+.flag-pt-BR::before {
+  position: absolute;
+  inset: 2px 5px;
+  background: #ffdf00;
+  clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
+  content: "";
+}
+
 .markdown-preview h1 {
   margin: 0 0 14px;
   font-size: 28px;
@@ -2823,28 +2998,73 @@ textarea {
 }
 
 .markdown-rich-image {
+  display: block;
   margin: 14px 0 18px;
 }
 
 .markdown-rich-image-stage {
   display: grid;
+  width: 100%;
   min-height: 180px;
   max-height: 520px;
   place-items: center;
   overflow: hidden;
+  padding: 0;
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: #fff;
+  cursor: zoom-in;
 }
 
 .markdown-rich-image-stage img {
-  width: 100%;
+  width: auto;
   max-width: 100%;
-  height: 100%;
+  height: auto;
   max-height: 520px;
   border: 0;
   border-radius: 0;
   background: transparent;
+  image-rendering: auto;
+  object-fit: contain;
+}
+
+.markdown-rich-image-stage:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: #fff;
+}
+
+.markdown-rich-image-stage:active:not(:disabled),
+.markdown-image-original-preview:active:not(:disabled) {
+  transform: none;
+}
+
+.markdown-image-original-preview {
+  position: fixed;
+  z-index: 140;
+  inset: 0;
+  display: grid;
+  width: 100vw;
+  height: 100vh;
+  place-items: center;
+  padding: 24px;
+  border: 0;
+  border-radius: 0;
+  background: rgba(13, 23, 26, 0.86);
+  cursor: zoom-out;
+}
+
+.markdown-image-original-preview:hover:not(:disabled) {
+  background: rgba(13, 23, 26, 0.86);
+}
+
+.markdown-image-original-preview img {
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  max-height: 100%;
+  border: 0;
+  background: transparent;
+  image-rendering: auto;
   object-fit: contain;
 }
 

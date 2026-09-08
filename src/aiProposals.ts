@@ -67,7 +67,8 @@ const supportedLanguageCodes: LanguageCode[] = [
   "it",
   "es",
   "de",
-  "pt",
+  "pt-PT",
+  "pt-BR",
   "ru",
 ];
 const fieldTypes = new Set([
@@ -318,7 +319,7 @@ function parseTemplateProposal(
 
   const translations = { ...(current?.translations ?? {}) };
   for (const code of supportedLanguageCodes) {
-    const payload = proposal[code];
+    const payload = proposal[code] ?? (code === "pt-PT" ? proposal.pt : undefined);
     if (payload === undefined) continue;
     translations[code] = parseTemplateTranslation(payload, code);
   }
@@ -384,8 +385,9 @@ function parseEntryProposal(
 
   const languagePayloads = {} as Partial<Record<LanguageCode, KnowledgeEntryTranslation>>;
   for (const code of supportedLanguageCodes) {
-    if (proposal[code] === undefined) continue;
-    languagePayloads[code] = parseEntryTranslation(proposal[code], code, id);
+    const payload = proposal[code] ?? (code === "pt-PT" ? proposal.pt : undefined);
+    if (payload === undefined) continue;
+    languagePayloads[code] = parseEntryTranslation(payload, code, id);
   }
   const zh = languagePayloads.zh;
   if (!zh?.title || !zh.values) throw new Error(`条目 ${id} 必须提供完整 zh 内容。`);

@@ -8,13 +8,15 @@ export const supportedLanguages = [
   { code: "it", flag: "🇮🇹", label: "Italiano" },
   { code: "es", flag: "🇪🇸", label: "Español" },
   { code: "de", flag: "🇩🇪", label: "Deutsch" },
-  { code: "pt", flag: "🇵🇹", label: "Português" },
+  { code: "pt-PT", flag: "🇵🇹", label: "Português (Portugal)" },
+  { code: "pt-BR", flag: "🇧🇷", label: "Português (Brasil)" },
   { code: "ru", flag: "🇷🇺", label: "Русский" },
 ] as const;
 
 export type LanguageCode = (typeof supportedLanguages)[number]["code"];
 
 export function normalizeLanguage(value?: string): LanguageCode {
+  if (value === "pt") return "pt-PT";
   return supportedLanguages.some((language) => language.code === value)
     ? (value as LanguageCode)
     : defaultLanguage;

@@ -25,6 +25,7 @@
     "test:abya-tile-update": "node --test scripts/prepare-abya-tile-source-update.test.mjs",
     "test:ai-proposals": "node --test src/aiProposals.test.mjs",
     "validate:ai-proposal": "node scripts/validate-ai-proposal-package.mjs",
+    "validate:wiki-v2-seed": "node scripts/validate-wiki-v2-seed.mjs",
     "test:line-diff": "node --test src/lineDiff.test.mjs",
     "test:navigation-links": "node --test src/navigationLinks.test.mjs",
     "test:entry-navigation": "node --test src/entryNavigation.test.mjs",
@@ -32,6 +33,9 @@
     "test:groups": "node --test src/groups.test.mjs",
     "test:markdown-text": "node --test src/markdownText.test.mjs",
     "test:markdown-export": "node --test src/markdownExport.test.mjs",
+    "test:markdown-images": "node --test src/markdownImages.test.mjs",
+    "test:entry-export": "node --test src/entryExport.test.mjs",
+    "test:wiki-exporter-v2": "node --test src/wikiExporterV2.test.mjs",
     "test:state-machine": "node --test src/stateMachine.test.mjs"
   },
   "dependencies": {
@@ -43,7 +47,9 @@
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "react-markdown": "^10.1.0",
-    "remark-gfm": "^4.0.1"
+    "remark-gfm": "^4.0.1",
+    "remark-parse": "^11.0.0",
+    "unified": "^11.0.5"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.11.2",

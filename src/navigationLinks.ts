@@ -75,6 +75,28 @@ export function normalizeNavigationLinks(value: unknown): NavigationLinksFile {
   };
 }
 
+export function parseNavigationLinksFile(text: string): NavigationLinksFile {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw new Error("链接表不是有效的 JSON 文件。");
+  }
+  validateNavigationLinksFile(value);
+  return normalizeNavigationLinks(value);
+}
+
+export function serializeNavigationLinksFile(
+  value: NavigationLinksFile,
+  updatedAt = new Date().toISOString(),
+) {
+  return `${JSON.stringify(
+    { ...normalizeNavigationLinks(value), updatedAt },
+    null,
+    2,
+  )}\n`;
+}
+
 export function navigationLinkIssues(
   navigationLinks: NavigationLinksFile,
   entries: KnowledgeEntry[],
@@ -339,6 +361,57 @@ function stringArray(value: unknown) {
 
 function stringValue(value: unknown) {
   return typeof value === "string" ? value.trim() : "";
+}
+
+function validateNavigationLinksFile(value: unknown) {
+  if (!isRecord(value) || value.schemaVersion !== 1 || !Array.isArray(value.rules)) {
+    throw new Error("链接表必须使用 schemaVersion 1，并包含 rules 数组。");
+  }
+  if (value.updatedAt !== undefined && typeof value.updatedAt !== "string") {
+    throw new Error("链接表 updatedAt 必须是文本时间。");
+  }
+  const ruleIds = new Set<string>();
+  value.rules.forEach((item, index) => {
+    if (!isRecord(item)) {
+      throw new Error(`第 ${index + 1} 条链接规则不是有效对象。`);
+    }
+    const id = requiredNavigationId(item.id, `第 ${index + 1} 条链接规则 ID`);
+    if (ruleIds.has(id)) throw new Error(`链接规则 ID 重复：${id}`);
+    ruleIds.add(id);
+    requiredNavigationId(item.targetTemplateId, `链接规则 ${id} 的目标知识类型 ID`);
+    requiredNavigationId(item.targetEntryId, `链接规则 ${id} 的目标条目 ID`);
+    if (!isRecord(item.aliases)) {
+      throw new Error(`链接规则 ${id} 的 aliases 必须是对象。`);
+    }
+    for (const aliases of Object.values(item.aliases)) {
+      if (!Array.isArray(aliases) || aliases.some((alias) => typeof alias !== "string")) {
+        throw new Error(`链接规则 ${id} 的别名必须是文本数组。`);
+      }
+    }
+    if (
+      item.sourceTemplateIds !== undefined &&
+      (!Array.isArray(item.sourceTemplateIds) ||
+        item.sourceTemplateIds.some(
+          (templateId) =>
+            typeof templateId !== "string" || !validNavigationId(templateId.trim()),
+        ))
+    ) {
+      throw new Error(`链接规则 ${id} 的生效范围包含非法知识类型 ID。`);
+    }
+    if (item.enabled !== undefined && typeof item.enabled !== "boolean") {
+      throw new Error(`链接规则 ${id} 的 enabled 必须是布尔值。`);
+    }
+  });
+}
+
+function requiredNavigationId(value: unknown, label: string) {
+  const id = stringValue(value);
+  if (!validNavigationId(id)) throw new Error(`${label} 无效。`);
+  return id;
+}
+
+function validNavigationId(value: string) {
+  return Boolean(value && /^[A-Za-z0-9_-]+$/.test(value));
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
