@@ -15,7 +15,28 @@
     "sync:abya-tiles": "node scripts/sync-abya-tiles.mjs",
     "sync:abya-apc-functions": "node scripts/sync-abya-apc-functions.mjs",
     "sync:abya-apc-nested-variables": "node scripts/sync-abya-apc-nested-variables.mjs",
-    "enrich:abya-tile-zh": "node scripts/enrich-abya-tile-zh.mjs"
+    "enrich:abya-tile-zh": "node scripts/enrich-abya-tile-zh.mjs",
+    "scan:abya-updates": "node scripts/scan-abya-source-updates.mjs",
+    "prepare:abya-tile-update": "node scripts/prepare-abya-tile-source-update.mjs",
+    "prepare:abya-tile-group-proposal": "node scripts/prepare-abya-tile-group-ai-proposal.mjs",
+    "validate:abya-update": "node scripts/validate-source-update-run.mjs",
+    "merge:abya-ai-draft": "node scripts/merge-source-update-ai-draft.mjs",
+    "test:abya-scanner": "node --test scripts/scan-abya-source-updates.test.mjs",
+    "test:abya-tile-update": "node --test scripts/prepare-abya-tile-source-update.test.mjs",
+    "test:ai-proposals": "node --test src/aiProposals.test.mjs",
+    "validate:ai-proposal": "node scripts/validate-ai-proposal-package.mjs",
+    "validate:wiki-v2-seed": "node scripts/validate-wiki-v2-seed.mjs",
+    "test:line-diff": "node --test src/lineDiff.test.mjs",
+    "test:navigation-links": "node --test src/navigationLinks.test.mjs",
+    "test:entry-navigation": "node --test src/entryNavigation.test.mjs",
+    "test:icon-assets": "node --test src/iconAssetPreload.test.mjs",
+    "test:groups": "node --test src/groups.test.mjs",
+    "test:markdown-text": "node --test src/markdownText.test.mjs",
+    "test:markdown-export": "node --test src/markdownExport.test.mjs",
+    "test:markdown-images": "node --test src/markdownImages.test.mjs",
+    "test:entry-export": "node --test src/entryExport.test.mjs",
+    "test:wiki-exporter-v2": "node --test src/wikiExporterV2.test.mjs",
+    "test:state-machine": "node --test src/stateMachine.test.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.9.0",
@@ -26,7 +47,9 @@
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "react-markdown": "^10.1.0",
-    "remark-gfm": "^4.0.1"
+    "remark-gfm": "^4.0.1",
+    "remark-parse": "^11.0.0",
+    "unified": "^11.0.5"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.11.2",

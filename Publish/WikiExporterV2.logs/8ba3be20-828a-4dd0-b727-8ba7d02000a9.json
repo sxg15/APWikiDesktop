@@ -1,0 +1,33 @@
+{
+  "exportId": "8ba3be20-828a-4dd0-b727-8ba7d02000a9",
+  "exportRoot": "\\\\?\\C:\\Users\\IGP\\Desktop\\临时md\\AbyaWiki导出测试0730",
+  "localeCount": 10,
+  "articleCount": 1816,
+  "assetCount": 570,
+  "omittedArticleCount": 16344,
+  "categoryReport": {
+    "level1": 6,
+    "level2": 49,
+    "level3": 20,
+    "orphanCategories": 0,
+    "cyclicCategories": 0,
+    "overDepthCategories": 0,
+    "missingArticleCategories": 0,
+    "changedArticleCategories": [],
+    "articleIdChanges": 0,
+    "sourceKeyChanges": 0
+  },
+  "warnings": [
+    "Categories: level 1 = 6, level 2 = 49, level 3 = 20.",
+    "en-US omitted 1816 untranslated articles.",
+    "ja-JP omitted 1816 untranslated articles.",
+    "ko-KR omitted 1816 untranslated articles.",
+    "it-IT omitted 1816 untranslated articles.",
+    "es-ES omitted 1816 untranslated articles.",
+    "de-DE omitted 1816 untranslated articles.",
+    "pt-PT omitted 1816 untranslated articles.",
+    "pt-BR omitted 1816 untranslated articles.",
+    "ru-RU omitted 1816 untranslated articles."
+  ],
+  "logPath": "F:\\GitLib\\APWikiDesktop\\Publish\\WikiExporterV2.logs\\8ba3be20-828a-4dd0-b727-8ba7d02000a9.json"
+}

@@ -1,6 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
+import type { AiProposalAsset } from "./aiProposals";
+import type {
+  WikiV2ExportRequest,
+  WikiV2MigrationEntry,
+} from "./wikiExporterV2";
 import type {
   AppSettings,
   AuthSession,
@@ -8,7 +13,13 @@ import type {
   KnowledgeEntry,
   KnowledgeTemplate,
   LibraryState,
+  LocalBackupRestoreResult,
+  LocalBackupSnapshot,
+  LocalBackupState,
+  NavigationLinksFile,
   ProgressTask,
+  SourceUpdateConfig,
+  SourceUpdateRun,
 } from "./types";
 
 declare global {
@@ -91,6 +102,8 @@ const progressEventName = "apwiki-progress";
 const assetCache = new Map<string, Promise<string>>();
 const remoteCachePrefix = "ap-wiki.remote-cache.";
 const syncStateEvent = "apwiki-sync-state";
+const sourceUpdateStoragePrefix = "ap-wiki.source-updates.";
+const sourceUpdateConfigStoragePrefix = "ap-wiki.source-update-config.";
 let runtimeAccess: RuntimeAccess = { mode: "local" };
 
 class RemoteHttpError extends Error {
@@ -136,6 +149,14 @@ function browserLibraryKey(libraryDir: string) {
 
 function remoteCacheKey(serverUrl = runtimeAccess.serverUrl ?? "") {
   return `${remoteCachePrefix}${serverUrl}`;
+}
+
+function sourceUpdateStorageKey(libraryDir: string) {
+  return `${sourceUpdateStoragePrefix}${libraryDir || "preview"}`;
+}
+
+function sourceUpdateConfigStorageKey(libraryDir: string) {
+  return `${sourceUpdateConfigStoragePrefix}${libraryDir || "preview"}`;
 }
 
 function normalizeServerUrl(value?: string) {
@@ -366,6 +387,444 @@ export async function saveSettings(settings: AppSettings) {
   localStorage.setItem(settingsKey, JSON.stringify(settings));
 }
 
+export interface WikiV2IdentityStatus {
+  ready: boolean;
+  identityCount: number;
+  activeCount: number;
+  bootstrapCompletedAtUtc?: string;
+  path: string;
+}
+
+export interface WikiV2ExportResult {
+  exportId: string;
+  exportRoot: string;
+  localeCount: number;
+  articleCount: number;
+  assetCount: number;
+  omittedArticleCount: number;
+  categoryReport: {
+    level1: number;
+    level2: number;
+    level3: number;
+    orphanCategories: number;
+    cyclicCategories: number;
+    overDepthCategories: number;
+    missingArticleCategories: number;
+    changedArticleCategories: string[];
+    articleIdChanges: number;
+    sourceKeyChanges: number;
+  };
+  warnings: string[];
+  logPath: string;
+}
+
+export async function chooseAiProposalFile() {
+  if (isRemoteMode()) throw new Error("AI 提案审核仅支持本地资料库。");
+  return chooseJsonTextFile("选择 AI 提案文件");
+}
+
+export async function chooseNavigationLinksFile() {
+  if (isRemoteMode()) throw new Error("导航链接表仅支持本地资料库。");
+  return chooseJsonTextFile("选择导航链接表文件");
+}
+
+export async function chooseWikiIdSeedFile() {
+  if (isRemoteMode()) throw new Error("Unity Wiki 身份迁移仅支持本地资料库。");
+  return chooseJsonTextFile("选择 WikiIdSeed.json");
+}
+
+async function chooseJsonTextFile(title: string) {
+  if (isTauri()) {
+    const selected = await open({
+      directory: false,
+      filters: [{ name: "JSON", extensions: ["json"] }],
+      multiple: false,
+      title,
+    });
+    if (typeof selected !== "string") return undefined;
+    const [file] = await invoke<ExternalFile[]>("read_external_files", {
+      sourcePaths: [selected],
+    });
+    if (!file) return undefined;
+    return {
+      fileName: file.fileName,
+      sourcePath: selected,
+      text: new TextDecoder().decode(base64ToBytes(file.contentBase64)),
+    };
+  }
+  return readBrowserTextFile();
+}
+
+export async function importAiProposalAssets(
+  libraryDir: string,
+  proposalPath: string,
+  assets: AiProposalAsset[],
+) {
+  if (!assets.length) return [];
+  if (isRemoteMode()) {
+    throw new Error("AI 提案附件导入仅支持本地资料库。");
+  }
+  if (!isTauri()) {
+    throw new Error("AI 提案附件导入需要桌面版应用。");
+  }
+  return invoke<string[]>("import_ai_proposal_assets", {
+    assets,
+    libraryDir,
+    proposalPath,
+  });
+}
+
+export async function listLocalBackups(
+  libraryDir: string,
+): Promise<LocalBackupState> {
+  if (runtimeAccess.mode === "remote") {
+    throw new Error("本地备份仅支持本地资料库。");
+  }
+  if (!isTauri()) {
+    return { backupRoot: "", snapshots: [] };
+  }
+  return invoke<LocalBackupState>("list_local_backups", { libraryDir });
+}
+
+export async function deleteLocalBackup(
+  libraryDir: string,
+  snapshotId: string,
+): Promise<LocalBackupState> {
+  if (runtimeAccess.mode === "remote") {
+    throw new Error("本地备份仅支持本地资料库。");
+  }
+  if (!isTauri()) {
+    throw new Error("删除本地备份需要在 AP Wiki 桌面程序中使用。");
+  }
+  return invoke<LocalBackupState>("delete_local_backup", { libraryDir, snapshotId });
+}
+
+async function runLocalBackupTask<T>(
+  command: "create_local_backup" | "restore_local_backup",
+  taskPrefix: string,
+  args: Record<string, unknown>,
+  onProgress?: (task: ProgressTask) => void,
+) {
+  if (runtimeAccess.mode === "remote") {
+    throw new Error("本地备份仅支持本地资料库。");
+  }
+  if (!isTauri()) {
+    throw new Error("本地备份需要在 AP Wiki 桌面程序中使用。");
+  }
+  const taskId = makeTaskId(taskPrefix);
+  const unlisten = onProgress
+    ? await listen<ProgressEventPayload>(progressEventName, (event) => {
+        if (event.payload.taskId !== taskId) return;
+        onProgress(makeProgressTask(event.payload));
+      })
+    : undefined;
+  try {
+    return await invoke<T>(command, { ...args, taskId });
+  } finally {
+    unlisten?.();
+  }
+}
+
+export function createLocalBackup(
+  libraryDir: string,
+  label: string,
+  onProgress?: (task: ProgressTask) => void,
+) {
+  return runLocalBackupTask<LocalBackupSnapshot>(
+    "create_local_backup",
+    "local-backup-save",
+    { label, libraryDir },
+    onProgress,
+  );
+}
+
+export function restoreLocalBackup(
+  libraryDir: string,
+  snapshotId: string,
+  onProgress?: (task: ProgressTask) => void,
+) {
+  return runLocalBackupTask<LocalBackupRestoreResult>(
+    "restore_local_backup",
+    "local-backup-restore",
+    { libraryDir, snapshotId },
+    onProgress,
+  );
+}
+
+export async function loadSourceUpdateRuns(
+  libraryDir: string,
+): Promise<SourceUpdateRun[]> {
+  if (runtimeAccess.mode === "remote") return [];
+  if (isTauri()) {
+    return invoke<SourceUpdateRun[]>("load_source_update_runs", { libraryDir });
+  }
+  const raw = localStorage.getItem(sourceUpdateStorageKey(libraryDir));
+  return raw ? (JSON.parse(raw) as SourceUpdateRun[]) : [];
+}
+
+export async function loadSourceUpdateConfig(
+  libraryDir: string,
+): Promise<SourceUpdateConfig> {
+  if (runtimeAccess.mode === "remote") {
+    return { schemaVersion: 1, targets: [] };
+  }
+  if (isTauri()) {
+    return invoke<SourceUpdateConfig>("load_source_update_config", { libraryDir });
+  }
+  const raw = localStorage.getItem(sourceUpdateConfigStorageKey(libraryDir));
+  return raw
+    ? (JSON.parse(raw) as SourceUpdateConfig)
+    : { schemaVersion: 1, targets: [] };
+}
+
+export async function saveSourceUpdateConfig(
+  libraryDir: string,
+  config: SourceUpdateConfig,
+) {
+  if (runtimeAccess.mode === "remote") {
+    throw new Error("源更新扫描范围仅支持本地资料库。");
+  }
+  const next = { ...config, updatedAt: new Date().toISOString() };
+  if (isTauri()) {
+    return invoke<SourceUpdateConfig>("save_source_update_config", {
+      config: next,
+      libraryDir,
+    });
+  }
+  localStorage.setItem(sourceUpdateConfigStorageKey(libraryDir), JSON.stringify(next));
+  const runs = await loadSourceUpdateRuns(libraryDir);
+  localStorage.setItem(
+    sourceUpdateStorageKey(libraryDir),
+    JSON.stringify(
+      runs.map((run) =>
+        run.status === "reviewing" || run.status === "baseline-pending"
+          ? { ...run, status: "superseded", completedAt: next.updatedAt }
+          : run,
+      ),
+    ),
+  );
+  return next;
+}
+
+export async function saveSourceUpdateRun(
+  libraryDir: string,
+  run: SourceUpdateRun,
+) {
+  if (runtimeAccess.mode === "remote") {
+    throw new Error("源更新审核仅支持本地资料库。");
+  }
+  if (isTauri()) {
+    return invoke<SourceUpdateRun>("save_source_update_run", {
+      libraryDir,
+      run,
+    });
+  }
+  const runs = await loadSourceUpdateRuns(libraryDir);
+  const next = [run, ...runs.filter((item) => item.id !== run.id)];
+  localStorage.setItem(sourceUpdateStorageKey(libraryDir), JSON.stringify(next));
+  return run;
+}
+
+export async function acceptSourceUpdateBaseline(
+  libraryDir: string,
+  runId: string,
+) {
+  const completedAt = new Date().toISOString();
+  if (isTauri()) {
+    return invoke<SourceUpdateRun>("accept_source_update_baseline", {
+      completedAt,
+      libraryDir,
+      runId,
+    });
+  }
+  const runs = await loadSourceUpdateRuns(libraryDir);
+  const run = runs.find((item) => item.id === runId);
+  if (!run || run.runType !== "baseline") {
+    throw new Error("没有找到待确认的初始基线。");
+  }
+  return saveSourceUpdateRun(libraryDir, {
+    ...run,
+    status: "completed",
+    completedAt,
+  });
+}
+
+export async function resolveSourceUpdateProposal(
+  libraryDir: string,
+  runId: string,
+  proposalId: string,
+  action: "apply" | "ignore",
+  entry?: KnowledgeEntry,
+) {
+  const resolvedAt = new Date().toISOString();
+  const nextEntry = entry
+    ? {
+        ...entry,
+        updatedAt: resolvedAt,
+      }
+    : undefined;
+  if (isTauri()) {
+    return invoke<SourceUpdateRun>("resolve_source_update_proposal", {
+      action,
+      entry: nextEntry,
+      libraryDir,
+      proposalId,
+      resolvedAt,
+      runId,
+    });
+  }
+  const runs = await loadSourceUpdateRuns(libraryDir);
+  const run = runs.find((item) => item.id === runId);
+  const proposal = run?.proposals.find((item) => item.id === proposalId);
+  if (!run || !proposal || proposal.status !== "pending") {
+    throw new Error("待审核方案不存在或已经处理。");
+  }
+  if (action === "apply") {
+    if (proposal.changeType === "removed") {
+      if (!proposal.currentEntry) throw new Error("删除方案没有对应条目。");
+      await deleteEntry(
+        libraryDir,
+        proposal.currentEntry.templateId,
+        proposal.currentEntry.id,
+      );
+    } else if (proposal.changeType !== "moved") {
+      if (!nextEntry) throw new Error("这个方案还没有可应用的条目内容。");
+      const library = await loadLibrary(libraryDir);
+      const current = library.entries.find((item) => item.id === nextEntry.id);
+      if (current?.updatedAt !== proposal.baseUpdatedAt) {
+        throw new Error("条目在方案生成后发生变化，请重新生成方案。");
+      }
+      await saveEntry(libraryDir, nextEntry);
+    }
+  }
+  const proposals = run.proposals.map((item) =>
+    item.id === proposalId
+      ? {
+          ...item,
+          proposedEntry: nextEntry ?? item.proposedEntry,
+          resolvedAt,
+          status: action === "apply" ? ("applied" as const) : ("ignored" as const),
+        }
+      : item,
+  );
+  const completed = proposals.every((item) => item.status !== "pending");
+  return saveSourceUpdateRun(libraryDir, {
+    ...run,
+    proposals,
+    status: completed ? "completed" : run.status,
+    completedAt: completed ? resolvedAt : run.completedAt,
+  });
+}
+
+export async function resolveSourceUpdateRunBatch(
+  libraryDir: string,
+  runId: string,
+  action: "apply-ready" | "abandon" | "ignore-all",
+  updatedBy?: string,
+) {
+  const resolvedAt = new Date().toISOString();
+  if (runtimeAccess.mode === "remote") {
+    throw new Error("源更新批处理仅支持本地资料库。");
+  }
+  if (isTauri()) {
+    return invoke<SourceUpdateRun>("resolve_source_update_run_batch", {
+      action,
+      libraryDir,
+      resolvedAt,
+      runId,
+      updatedBy,
+    });
+  }
+  const runs = await loadSourceUpdateRuns(libraryDir);
+  const run = runs.find((item) => item.id === runId);
+  if (!run || run.runType !== "changes" || run.status !== "reviewing") {
+    throw new Error("没有找到可处理的源更新批次。");
+  }
+  let proposals = run.proposals;
+  if (action === "apply-ready") {
+    const applicable = proposals.filter(
+      (proposal) =>
+        proposal.status === "pending" &&
+        proposal.aiStatus === "ready" &&
+        (["removed", "moved"].includes(proposal.changeType) || proposal.proposedEntry),
+    );
+    if (!applicable.length) throw new Error("当前没有已就绪且可应用的源更新。");
+    const library = await loadLibrary(libraryDir);
+    const entriesById = new Map(library.entries.map((entry) => [entry.id, entry]));
+    for (const proposal of applicable) {
+      if (proposal.changeType === "moved") continue;
+      if (proposal.changeType === "removed") {
+        if (!proposal.currentEntry) throw new Error(`${proposal.title}：删除方案没有对应条目。`);
+        const current = entriesById.get(proposal.currentEntry.id);
+        if (current?.updatedAt !== proposal.baseUpdatedAt) {
+          throw new Error(`${proposal.title}：条目在方案生成后发生变化，请重新生成方案。`);
+        }
+        continue;
+      }
+      const nextEntry = proposal.proposedEntry;
+      if (!nextEntry) throw new Error(`${proposal.title}：方案没有可应用的条目内容。`);
+      if (
+        proposal.currentEntry &&
+        (proposal.currentEntry.id !== nextEntry.id ||
+          proposal.currentEntry.templateId !== nextEntry.templateId)
+      ) {
+        throw new Error(`${proposal.title}：方案不能改变条目身份。`);
+      }
+      const current = entriesById.get(nextEntry.id);
+      if (current?.updatedAt !== proposal.baseUpdatedAt) {
+        throw new Error(`${proposal.title}：条目在方案生成后发生变化，请重新生成方案。`);
+      }
+    }
+    for (const proposal of applicable) {
+      if (proposal.changeType === "removed") {
+        await deleteEntry(
+          libraryDir,
+          proposal.currentEntry!.templateId,
+          proposal.currentEntry!.id,
+        );
+      } else if (proposal.changeType !== "moved") {
+        await saveEntry(libraryDir, {
+          ...proposal.proposedEntry!,
+          updatedAt: resolvedAt,
+          updatedBy,
+        });
+      }
+    }
+    const applicableIds = new Set(applicable.map((proposal) => proposal.id));
+    proposals = proposals.map((proposal) =>
+      applicableIds.has(proposal.id)
+        ? {
+            ...proposal,
+            proposedEntry:
+              proposal.proposedEntry && proposal.changeType !== "moved"
+                ? { ...proposal.proposedEntry, updatedAt: resolvedAt, updatedBy }
+                : proposal.proposedEntry,
+            status: "applied" as const,
+            resolvedAt,
+          }
+        : proposal,
+    );
+  } else if (action === "ignore-all") {
+    proposals = proposals.map((proposal) =>
+      proposal.status === "pending"
+        ? { ...proposal, status: "ignored" as const, resolvedAt }
+        : proposal,
+    );
+  }
+  const completed = proposals.every((proposal) => proposal.status !== "pending");
+  return saveSourceUpdateRun(libraryDir, {
+    ...run,
+    proposals,
+    status:
+      action === "abandon"
+        ? "abandoned"
+        : completed
+          ? "completed"
+          : run.status,
+    completedAt: action === "abandon" || completed ? resolvedAt : run.completedAt,
+  });
+}
+
 export async function registerRemote(
   serverUrl: string,
   username: string,
@@ -490,6 +949,28 @@ export async function loadLibrary(libraryDir: string): Promise<LibraryState> {
   return loadLibraryWithProgress(libraryDir);
 }
 
+export async function saveNavigationLinks(
+  libraryDir: string,
+  navigationLinks: NavigationLinksFile,
+) {
+  if (isRemoteMode()) {
+    throw new Error("远程资料库暂不支持导航链接表。");
+  }
+  const next = { ...navigationLinks, updatedAt: new Date().toISOString() };
+  if (isTauri()) {
+    return invoke<NavigationLinksFile>("save_navigation_links", {
+      libraryDir,
+      navigationLinks: next,
+    });
+  }
+  const state = await loadLibrary(libraryDir);
+  localStorage.setItem(
+    browserLibraryKey(libraryDir),
+    JSON.stringify({ ...state, navigationLinks: next }),
+  );
+  return next;
+}
+
 export async function saveTemplate(libraryDir: string, template: KnowledgeTemplate) {
   if (isRemoteMode()) {
     const saved = await pushRemoteObject("template", template);
@@ -541,6 +1022,9 @@ export async function deleteTemplate(libraryDir: string, templateId: string) {
 }
 
 export async function saveEntry(libraryDir: string, entry: KnowledgeEntry) {
+  if (!entry.updatedBy?.trim()) {
+    throw new Error("请先在设置中填写人员名称，再保存条目。");
+  }
   if (isRemoteMode()) {
     const saved = await pushRemoteObject("entry", entry);
     Object.assign(entry, saved);
@@ -583,32 +1067,84 @@ export async function deleteEntry(
   );
 }
 
-export async function exportEntryMarkdown(
+export async function exportEntryPackage(
   libraryDir: string,
   templateId: string,
   entryId: string,
+  folderNames: string[],
   fileName: string,
   markdown: string,
-  exportDir?: string,
+  assetPaths: string[],
+  exportDir: string,
 ) {
   if (!isRemoteMode() && isTauri()) {
-    return invoke<string>("export_entry_markdown", {
-      exportDir,
-      libraryDir,
-      templateId,
+    return invoke<string>("export_entry_package", {
+      assetPaths,
       entryId,
+      exportDir,
       fileName,
+      folderNames,
+      libraryDir,
       markdown,
+      templateId,
     });
   }
-  const blob = new Blob([markdown], { type: "text/markdown;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = fileName;
-  anchor.click();
-  URL.revokeObjectURL(url);
-  return exportDir ? `${exportDir}/${fileName}` : fileName;
+  throw new Error("完整条目导出仅支持桌面本地资料库模式。");
+}
+
+export async function inspectWikiV2Identity(libraryDir: string) {
+  if (isRemoteMode() || !isTauri()) {
+    throw new Error("Unity Exporter V2 仅支持桌面本地资料库模式。");
+  }
+  return invoke<WikiV2IdentityStatus>("inspect_wiki_v2_identity", { libraryDir });
+}
+
+export async function migrateWikiV2Identity(
+  libraryDir: string,
+  seedJson: string,
+  entries: WikiV2MigrationEntry[],
+) {
+  if (isRemoteMode() || !isTauri()) {
+    throw new Error("Unity Wiki 身份迁移仅支持桌面本地资料库模式。");
+  }
+  return invoke<WikiV2IdentityStatus>("migrate_wiki_v2_identity", {
+    entries,
+    libraryDir,
+    seedJson,
+  });
+}
+
+export async function exportWikiV2(
+  libraryDir: string,
+  exportDir: string,
+  taskId: string,
+  request: WikiV2ExportRequest,
+  onProgress?: (task: ProgressTask) => void,
+) {
+  if (isRemoteMode() || !isTauri()) {
+    throw new Error("Unity Exporter V2 仅支持桌面本地资料库模式。");
+  }
+  const unlisten = onProgress
+    ? await listen<ProgressEventPayload>(progressEventName, (event) => {
+        if (event.payload.taskId !== taskId) return;
+        onProgress({ ...makeProgressTask(event.payload), cancellable: !event.payload.done });
+      })
+    : undefined;
+  try {
+    return await invoke<WikiV2ExportResult>("export_wiki_v2", {
+      exportDir,
+      libraryDir,
+      request,
+      taskId,
+    });
+  } finally {
+    unlisten?.();
+  }
+}
+
+export async function cancelWikiV2Export(taskId: string) {
+  if (!isTauri()) return;
+  await invoke("cancel_wiki_v2_export", { taskId });
 }
 
 export async function saveExportFile(
@@ -1074,6 +1610,26 @@ function readBrowserImages(multiple: boolean) {
   });
 }
 
+function readBrowserTextFile() {
+  return new Promise<{ fileName: string; text: string } | undefined>((resolve) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "application/json,.json";
+    input.onchange = () => {
+      const file = input.files?.[0];
+      if (!file) {
+        resolve(undefined);
+        return;
+      }
+      void file.text().then(
+        (text) => resolve({ fileName: file.name, text }),
+        () => resolve(undefined),
+      );
+    };
+    input.click();
+  });
+}
+
 function readBrowserUploadFiles(multiple: boolean) {
   return new Promise<ExternalFile[]>((resolve) => {
     const input = document.createElement("input");
@@ -1132,6 +1688,11 @@ function bytesToBase64(bytes: Uint8Array) {
     binary += String.fromCharCode(...chunk);
   }
   return btoa(binary);
+}
+
+function base64ToBytes(value: string) {
+  const binary = atob(value);
+  return Uint8Array.from(binary, (character) => character.charCodeAt(0));
 }
 
 function bytesToArrayBuffer(bytes: Uint8Array) {

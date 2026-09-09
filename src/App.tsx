@@ -10,31 +10,42 @@ import {
   type ReactNode,
   type SetStateAction,
 } from "react";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
   AlertCircle,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  ArchiveRestore,
   Box,
   BookOpen,
   Boxes,
   ChevronDown,
   CheckCircle2,
+  Check,
   CircleDot,
+  CircleSlash2,
   Code2,
   Copy,
   Database,
+  DatabaseBackup,
   Download,
   Filter,
   FilePlus2,
   FileText,
+  FolderCog,
   FolderOpen,
   Gamepad2,
   Grid3x3,
   GripVertical,
+  GitCompareArrows,
   Image as ImageIcon,
+  ImagePlus,
   Images,
   Layers,
   LayoutTemplate,
+  Link2,
   ListTree,
   Maximize2,
   Menu,
@@ -44,9 +55,11 @@ import {
   Play,
   Puzzle,
   RotateCcw,
+  RefreshCw,
   Save,
   Search,
   Settings,
+  ShieldCheck,
   Sparkles,
   StepBack,
   StepForward,
@@ -59,30 +72,82 @@ import {
   ZoomOut,
   type LucideIcon,
 } from "lucide-react";
+import { EntryNavigationBar } from "./EntryNavigationBar";
+import { StateMachineView } from "./StateMachineView";
 import {
   chooseExportFile,
   chooseExportDirectory,
+  chooseAiProposalFile,
+  chooseNavigationLinksFile,
+  chooseWikiIdSeedFile,
   chooseLibraryDirectory,
+  acceptSourceUpdateBaseline,
   clearLibraryAssetCache,
   configureLibraryAccess,
+  createLocalBackup,
+  deleteLocalBackup,
   deleteEntry,
   deleteTemplate,
-  exportEntryMarkdown,
+  exportEntryPackage,
+  exportWikiV2,
   getSettings,
   getRemoteUsers,
   importEntryImages,
+  importAiProposalAssets,
   importTemplateIcon,
+  inspectWikiV2Identity,
   loadLibraryAsset,
   loadTemplateIcon,
   loadLibraryWithProgress,
+  listLocalBackups,
+  loadSourceUpdateConfig,
+  loadSourceUpdateRuns,
   loginRemote,
+  migrateWikiV2Identity,
   registerRemote,
+  restoreLocalBackup,
   saveExportFile,
   saveEntry,
+  saveNavigationLinks,
   saveSettings,
+  saveSourceUpdateConfig,
+  saveSourceUpdateRun,
   saveTemplate,
+  resolveSourceUpdateProposal,
+  resolveSourceUpdateRunBatch,
   updateRemoteUser,
+  cancelWikiV2Export,
+  type WikiV2IdentityStatus,
 } from "./api";
+import {
+  aiProposalCurrentValue,
+  aiProposalItemConflict,
+  aiProposalProposedValue,
+  missingAiProposalNavigationTargets,
+  parseAiProposalReview,
+  type AiProposalItemKind,
+  type AiProposalReview,
+  type AiProposalReviewItem,
+} from "./aiProposals";
+import { buildJsonSplitDiff, type SplitDiffCell } from "./lineDiff";
+import { buildIconAssetPreloadPlan } from "./iconAssetPreload";
+import {
+  activateEntryNavigationTab,
+  activeEntryLocation,
+  activeEntryNavigationTab,
+  clearEntryNavigationHistory,
+  closeEntryNavigationTab,
+  emptyEntryNavigationState,
+  goBackInEntryTab,
+  goForwardInEntryTab,
+  navigateActiveEntryTab,
+  navigationChangesTemplate,
+  normalizeEntryNavigationState,
+  openEntryNavigationTab,
+  pruneEntryNavigationState,
+  suspendEntryNavigation,
+  type EntryLocation,
+} from "./entryNavigation";
 import { defaultTemplates } from "./defaultTemplates";
 import {
   defaultLanguage,
@@ -105,6 +170,7 @@ import {
   entryTitle,
   formatDate,
   generatedMarkdownTemplate,
+  renderMarkdownExport,
   renderMarkdownTemplate,
   valuesFromTemplate,
 } from "./markdown";
@@ -122,28 +188,60 @@ import {
   richImageFrameDelay,
   richImageHasFrames,
 } from "./richImage";
-import { parseRichImageMarkdown } from "./richImageMarkdown";
+import {
+  parseRichImageMarkdown,
+  stateMachineBlocksToMarkdown,
+} from "./richImageMarkdown";
+import {
+  stateMachineHasContent,
+} from "./stateMachine";
+import {
+  createNavigationRemarkPlugin,
+  emptyNavigationLinks,
+  navigationLinkIssues,
+  normalizeNavigationLinks,
+  parseNavigationLinksFile,
+  parseNavigationEntryHref,
+  serializeNavigationLinksFile,
+} from "./navigationLinks";
 import {
   buildDocxDocument,
   buildExcelWorkbook,
   exportMimes,
   fieldCanBeConfiguredForExport,
   fieldExportEnabled,
-  fieldSupportedByExport,
   filterEntriesForExport,
   nextExportDisabledFieldIds,
   safeExportFileName,
   type StructuredExportKind,
 } from "./exportDocuments";
 import {
+  collectExportAssetPaths,
+  safeExportName,
+} from "./entryExport";
+import {
+  prepareWikiV2Export,
+  wikiV2Locales,
+  wikiV2MigrationEntries,
+  type WikiV2Preparation,
+} from "./wikiExporterV2";
+import {
+  entryMarkdownImagePath,
+  insertMarkdownImages,
+} from "./markdownImages";
+import {
+  entryHasGroupAtLevel,
   entryGroupLabels,
   groupOptionLabel,
+  groupOptionLevel,
+  groupOptionsAtLevel,
   groupOptionsAsFieldOptions,
   isGroupField,
   legacyGroupLabels,
   normalizeEntryGroupIds,
   normalizeGroupOption,
   normalizeTemplateGroups,
+  secondaryGroupOptionsForPrimary,
   ungroupedGroupId,
 } from "./groups";
 import {
@@ -157,6 +255,7 @@ import type {
   AdvancedFieldFilterOperator,
   AdvancedFilterPreset,
   AdvancedFilterPresetMap,
+  AdvancedFilterStateMap,
   AdvancedMediaFilter,
   AdvancedParameterFilter,
   AdvancedSortDirection,
@@ -168,13 +267,22 @@ import type {
   KnowledgeEntry,
   KnowledgeTemplate,
   KnowledgeTemplateTranslation,
+  LocalBackupSnapshot,
+  LocalBackupState,
+  NavigationLinkRule,
+  NavigationLinksFile,
   ParameterRow,
   ProgressTask,
   RichImageValue,
+  SourceUpdateProposal,
+  SourceUpdateConfig,
+  SourceUpdateRun,
+  SourceUpdateKind,
   TemplateGroupOption,
   TemplateOptionItem,
   TemplateOptionSet,
   TileSizeValue,
+  WikiExportStatus,
 } from "./types";
 
 type EntryView = "edit" | "preview";
@@ -187,12 +295,50 @@ type TemplateDesignerTab = "fields" | "options" | "groups";
 type Status = { tone: "ok" | "warn"; text: string } | undefined;
 type UnsavedChoice = "cancel" | "save" | "discard";
 type UnsavedScope = "entry" | "template";
+type DeleteConfirmation = {
+  kind: "entry" | "template";
+  name: string;
+  relatedCount?: number;
+  unsaved?: boolean;
+};
 type LanguageEmptyMap = Partial<Record<LanguageCode, boolean>>;
 type ProgressTaskMap = Record<string, ProgressTask>;
 type AdvancedFiltersSetter = Dispatch<SetStateAction<AdvancedEntryFilterState>>;
+type SourceUpdateFilter = "all" | SourceUpdateKind;
+type AiProposalFilter = "all" | AiProposalItemKind;
 
 const backgroundAssetConcurrency = 8;
 const progressDismissDelay = 1800;
+
+function aiProposalReviewStorageKey(libraryDir: string) {
+  return `ap-wiki.ai-proposal-review.${libraryDir}`;
+}
+
+function entryNavigationStorageKey(libraryDir: string) {
+  return `ap-wiki.entry-navigation.${libraryDir}`;
+}
+
+function storedEntryNavigation(libraryDir: string) {
+  try {
+    return normalizeEntryNavigationState(
+      JSON.parse(localStorage.getItem(entryNavigationStorageKey(libraryDir)) ?? "null"),
+    );
+  } catch {
+    return emptyEntryNavigationState();
+  }
+}
+
+function storedAiProposalReview(value: string | null) {
+  if (!value) return undefined;
+  try {
+    const parsed = JSON.parse(value) as AiProposalReview;
+    return parsed && Array.isArray(parsed.items)
+      ? { ...parsed, assets: Array.isArray(parsed.assets) ? parsed.assets : [] }
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 const defaultSortKey: AdvancedSortKey = "updatedAt";
 const defaultSortDirection: AdvancedSortDirection = "desc";
@@ -217,12 +363,17 @@ const mediaFilterLabels: Record<AdvancedMediaFilter, string> = {
   hasMultiFrame: "有多帧",
 };
 
-const sortKeyLabels: Record<AdvancedSortKey, string> = {
+type BuiltInSortKey = Exclude<AdvancedSortKey, `field:${string}`>;
+
+const sortKeyLabels: Record<BuiltInSortKey, string> = {
+  id: "ID",
   updatedAt: "更新时间",
   createdAt: "创建时间",
   title: "名称",
   completeness: "完整度",
 };
+
+const builtInSortKeys = Object.keys(sortKeyLabels) as BuiltInSortKey[];
 
 const sortDirectionLabels: Record<AdvancedSortDirection, string> = {
   asc: "升序",
@@ -253,6 +404,7 @@ function defaultAdvancedFilterState(): AdvancedEntryFilterState {
 }
 
 const fieldTypeLabels: Record<FieldType, string> = {
+  stateMachine: "状态机",
   text: "单行文本",
   textarea: "多行文本",
   number: "数字",
@@ -278,11 +430,13 @@ const fieldTypes: FieldType[] = [
   "tags",
   "parameterTable",
   "richImage",
+  "stateMachine",
   "tileSize",
   "markdown",
 ];
 const fieldsWithoutTextDefault = new Set<FieldType>([
   "parameterTable",
+  "stateMachine",
   "multiselect",
   "tags",
   "richImage",
@@ -478,9 +632,11 @@ function LoadingScreen({ task }: { task?: ProgressTask }) {
 }
 
 function ProgressDock({
+  onCancel,
   onDismiss,
   tasks,
 }: {
+  onCancel: (taskId: string) => void;
   onDismiss: (taskId: string) => void;
   tasks: ProgressTask[];
 }) {
@@ -494,7 +650,7 @@ function ProgressDock({
           const percent = progressPercent(task);
           return (
             <div
-              className={`progress-strip ${task.failed ? "failed" : ""}`}
+              className={`progress-strip ${task.failed ? "failed" : ""} ${task.cancelled ? "cancelled" : ""}`}
               key={task.id}
             >
               <div className="progress-strip-text">
@@ -510,6 +666,11 @@ function ProgressDock({
               <small>
                 {task.total > 0 ? `${task.current}/${task.total}` : task.stage}
               </small>
+              {task.cancellable && !task.done && !task.failed && (
+                <button onClick={() => onCancel(task.id)} title="取消导出">
+                  <CircleSlash2 size={14} />
+                </button>
+              )}
               {(task.done || task.failed) && (
                 <button onClick={() => onDismiss(task.id)} title="关闭">
                   <X size={14} />
@@ -530,6 +691,17 @@ function nowIso() {
   return new Date().toISOString();
 }
 
+function formatBytes(value: number) {
+  if (!Number.isFinite(value) || value <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  const index = Math.min(
+    units.length - 1,
+    Math.floor(Math.log(value) / Math.log(1024)),
+  );
+  const amount = value / 1024 ** index;
+  return `${amount >= 10 || index === 0 ? amount.toFixed(0) : amount.toFixed(1)} ${units[index]}`;
+}
+
 function makeId(prefix: string) {
   return `${prefix}-${Date.now().toString(36)}-${Math.random()
     .toString(36)
@@ -547,14 +719,6 @@ function normalizeSlugInput(value: string) {
     .replace(/\s+/g, "-")
     .replace(/[^\u4e00-\u9fa5a-zA-Z0-9_-]/g, "")
     .slice(0, 48);
-}
-
-function safeFileName(value: string) {
-  return `${value.trim() || "未命名知识"}.md`.replace(/[\\/:*?"<>|]/g, "_");
-}
-
-function exportFileName(value: string, language: LanguageCode) {
-  return safeFileName(`${value.trim() || "未命名知识"}_${language}`);
 }
 
 function ensurePathExtension(path: string, extension: string) {
@@ -643,10 +807,10 @@ function normalizeParameterFilter(value: unknown): AdvancedParameterFilter {
 function normalizeAdvancedFilterState(value?: unknown): AdvancedEntryFilterState {
   if (!isRecord(value)) return defaultAdvancedFilterState();
   const sortKey =
-    value.sortKey === "createdAt" ||
-    value.sortKey === "title" ||
-    value.sortKey === "completeness"
-      ? value.sortKey
+    typeof value.sortKey === "string" &&
+    (builtInSortKeys.includes(value.sortKey as BuiltInSortKey) ||
+      /^field:.+/.test(value.sortKey))
+      ? (value.sortKey as AdvancedSortKey)
       : defaultSortKey;
   const sortDirection = value.sortDirection === "asc" ? "asc" : defaultSortDirection;
   const fieldFilters = isRecord(value.fieldFilters)
@@ -700,6 +864,16 @@ function cloneAdvancedFilters(filters: AdvancedEntryFilterState) {
   return normalizeAdvancedFilterState(JSON.parse(JSON.stringify(filters)));
 }
 
+function normalizeAdvancedFilterStates(value: unknown): AdvancedFilterStateMap {
+  if (!isRecord(value)) return {};
+  return Object.fromEntries(
+    Object.entries(value).map(([templateId, filters]) => [
+      templateId,
+      normalizeAdvancedFilterState(filters),
+    ]),
+  );
+}
+
 function normalizeAdvancedFilterPresets(value: unknown): AdvancedFilterPresetMap {
   if (!isRecord(value)) return {};
   return Object.fromEntries(
@@ -735,6 +909,9 @@ function requiredMissing(field: FieldDefinition, value: unknown) {
   if (field.type === "tileSize") {
     return !tileSizeHasCells(value);
   }
+  if (field.type === "stateMachine") {
+    return !stateMachineHasContent(value);
+  }
   if (Array.isArray(value)) return value.length === 0;
   if (typeof value === "boolean") return false;
   return value === undefined || value === null || String(value).trim() === "";
@@ -744,9 +921,15 @@ function entryGroupIds(entry: KnowledgeEntry) {
   return Array.isArray(entry.groupIds) ? entry.groupIds.filter(Boolean) : [];
 }
 
-function entryMatchesGroup(entry: KnowledgeEntry, groupId: string) {
+function entryMatchesPrimaryGroup(
+  entry: KnowledgeEntry,
+  template: KnowledgeTemplate,
+  groupId: string,
+) {
   const groupIds = entryGroupIds(entry);
-  if (groupId === ungroupedGroupId) return groupIds.length === 0;
+  if (groupId === ungroupedGroupId) {
+    return !entryHasGroupAtLevel(template, entry, 1);
+  }
   return groupIds.includes(groupId);
 }
 
@@ -1142,12 +1325,6 @@ function advancedFilterActiveCount(filters: AdvancedEntryFilterState) {
   if (advancedParameterFilterIsActive(filters.parameter)) count += 1;
   if (filters.media !== "any") count += 1;
   count += Object.values(filters.dates).filter(Boolean).length;
-  if (
-    filters.sortKey !== defaultSortKey ||
-    filters.sortDirection !== defaultSortDirection
-  ) {
-    count += 1;
-  }
   return count;
 }
 
@@ -1210,21 +1387,81 @@ function sortEntriesByAdvancedFilter(
   const direction = filters.sortDirection === "asc" ? 1 : -1;
   return entries.slice().sort((left, right) => {
     let result = 0;
-    if (filters.sortKey === "title") {
+    const fieldId = sortFieldId(filters.sortKey);
+    if (fieldId) {
+      const leftValue = left.values[fieldId];
+      const rightValue = right.values[fieldId];
+      const leftEmpty = sortValueIsEmpty(leftValue);
+      const rightEmpty = sortValueIsEmpty(rightValue);
+      if (leftEmpty !== rightEmpty) return leftEmpty ? 1 : -1;
+      result = compareEntryFieldValues(leftValue, rightValue);
+    } else if (filters.sortKey === "id") {
+      result = left.id.localeCompare(right.id, undefined, {
+        numeric: true,
+        sensitivity: "base",
+      });
+    } else if (filters.sortKey === "title") {
       result = entryTitle(template, left).localeCompare(entryTitle(template, right));
     } else if (filters.sortKey === "completeness") {
       result =
         entryCompletenessScore(template, left) -
         entryCompletenessScore(template, right);
     } else {
+      const dateKey = filters.sortKey === "createdAt" ? "createdAt" : "updatedAt";
       result =
-        new Date(left[filters.sortKey]).getTime() -
-        new Date(right[filters.sortKey]).getTime();
+        new Date(left[dateKey]).getTime() -
+        new Date(right[dateKey]).getTime();
     }
     if (result === 0) {
       result = entryTitle(template, left).localeCompare(entryTitle(template, right));
     }
+    if (result === 0) {
+      result = left.id.localeCompare(right.id, undefined, {
+        numeric: true,
+        sensitivity: "base",
+      });
+    }
     return result * direction;
+  });
+}
+
+function sortFieldId(sortKey: AdvancedSortKey) {
+  return sortKey.startsWith("field:") ? sortKey.slice("field:".length) : "";
+}
+
+function sortKeyLabel(sortKey: AdvancedSortKey, template?: KnowledgeTemplate) {
+  const fieldId = sortFieldId(sortKey);
+  if (!fieldId) return sortKeyLabels[sortKey as BuiltInSortKey];
+  return template?.fields.find((field) => field.id === fieldId)?.label ?? fieldId;
+}
+
+function sortValueIsEmpty(value: unknown): boolean {
+  if (value === undefined || value === null || value === "") return true;
+  if (Array.isArray(value)) return value.length === 0;
+  return false;
+}
+
+function sortableFieldText(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  if (Array.isArray(value)) return value.map(sortableFieldText).join(" ");
+  if (isRecord(value)) {
+    return Object.keys(value)
+      .sort()
+      .map((key) => `${key}:${sortableFieldText(value[key])}`)
+      .join(" ");
+  }
+  return "";
+}
+
+function compareEntryFieldValues(left: unknown, right: unknown) {
+  if (typeof left === "number" && typeof right === "number") return left - right;
+  if (typeof left === "boolean" && typeof right === "boolean") {
+    return Number(left) - Number(right);
+  }
+  return sortableFieldText(left).localeCompare(sortableFieldText(right), undefined, {
+    numeric: true,
+    sensitivity: "base",
   });
 }
 
@@ -1457,6 +1694,7 @@ export default function App() {
   const [serverUrl, setServerUrl] = useState("");
   const [authToken, setAuthToken] = useState("");
   const [currentUser, setCurrentUser] = useState<AuthUser>();
+  const [editorName, setEditorName] = useState("");
   const [remoteUsers, setRemoteUsers] = useState<AuthUser[]>([]);
   const [syncText, setSyncText] = useState("本地资料库");
   const [syncTone, setSyncTone] = useState<"ok" | "warn">("ok");
@@ -1465,7 +1703,8 @@ export default function App() {
   const [selectedTemplateId, setSelectedTemplateId] = useState("");
   const [selectedEntryId, setSelectedEntryId] = useState("");
   const [entryView, setEntryView] = useState<EntryView>("preview");
-  const [exportDialogOpen, setExportDialogOpen] = useState(false);
+  const [exportDialogMode, setExportDialogMode] =
+    useState<"entry" | "v2" | null>(null);
   const [templateMenuOpenId, setTemplateMenuOpenId] = useState("");
   const [templateMenuPosition, setTemplateMenuPosition] = useState({
     left: 0,
@@ -1475,10 +1714,17 @@ export default function App() {
     useState<TemplateExportDialogState>(null);
   const [query, setQuery] = useState("");
   const [selectedGroup, setSelectedGroup] = useState("");
+  const [selectedSecondaryGroup, setSelectedSecondaryGroup] = useState("");
   const [advancedFilterOpen, setAdvancedFilterOpen] = useState(false);
+  const [sortMenuOpen, setSortMenuOpen] = useState(false);
   const [advancedFilters, setAdvancedFilters] = useState<AdvancedEntryFilterState>(
     () => defaultAdvancedFilterState(),
   );
+  const [advancedFilterStates, setAdvancedFilterStates] =
+    useState<AdvancedFilterStateMap>({});
+  const advancedFilterStatesRef = useRef<AdvancedFilterStateMap>({});
+  const [advancedFilterStatesLoaded, setAdvancedFilterStatesLoaded] = useState(false);
+  const [activeFilterTemplateId, setActiveFilterTemplateId] = useState("");
   const [advancedFilterPresets, setAdvancedFilterPresets] =
     useState<AdvancedFilterPresetMap>({});
   const [advancedPresetName, setAdvancedPresetName] = useState("");
@@ -1492,20 +1738,57 @@ export default function App() {
   const unsavedPromptResolver = useRef<
     ((choice: UnsavedChoice) => void) | undefined
   >(undefined);
+  const [deleteConfirmation, setDeleteConfirmation] =
+    useState<DeleteConfirmation>();
+  const deleteConfirmationResolver = useRef<
+    ((confirmed: boolean) => void) | undefined
+  >(undefined);
   const [status, setStatus] = useState<Status>();
   const [loading, setLoading] = useState(true);
   const [loadingProgress, setLoadingProgress] = useState<ProgressTask>();
   const [progressTasks, setProgressTasks] = useState<ProgressTaskMap>({});
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("library");
+  const [localBackupsOpen, setLocalBackupsOpen] = useState(false);
+  const [localBackupsLoading, setLocalBackupsLoading] = useState(false);
+  const [localBackupBusy, setLocalBackupBusy] = useState(false);
+  const [localBackupState, setLocalBackupState] = useState<LocalBackupState>({
+    backupRoot: "",
+    snapshots: [],
+  });
+  const [navigationLinksOpen, setNavigationLinksOpen] = useState(false);
+  const [navigationLinks, setNavigationLinks] =
+    useState<NavigationLinksFile>(() => emptyNavigationLinks());
+  const [entryNavigation, setEntryNavigation] = useState(() =>
+    emptyEntryNavigationState(),
+  );
+  const [entryNavigationReady, setEntryNavigationReady] = useState(false);
+  const [sourceUpdatesOpen, setSourceUpdatesOpen] = useState(false);
+  const [sourceUpdateConfig, setSourceUpdateConfig] = useState<SourceUpdateConfig>({
+    schemaVersion: 1,
+    targets: [],
+  });
+  const [sourceUpdateRuns, setSourceUpdateRuns] = useState<SourceUpdateRun[]>([]);
+  const [sourceUpdatesLoading, setSourceUpdatesLoading] = useState(false);
+  const [aiProposalOpen, setAiProposalOpen] = useState(false);
+  const [aiProposalReview, setAiProposalReview] = useState<AiProposalReview>();
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [iconSources, setIconSources] = useState<Record<string, string>>({});
   const [entryIconSources, setEntryIconSources] = useState<Record<string, string[]>>({});
   const progressDismissTimers = useRef<Record<string, number>>({});
+  const cancelledProgressTasks = useRef<Set<string>>(new Set());
   const [currentLanguage, setCurrentLanguage] =
     useState<LanguageCode>(defaultLanguage);
   const [fallbackLanguage, setFallbackLanguage] =
     useState<LanguageCode>(defaultLanguage);
+
+  useEffect(() => {
+    if (!entryNavigationReady || !libraryDir) return;
+    localStorage.setItem(
+      entryNavigationStorageKey(libraryDir),
+      JSON.stringify(entryNavigation),
+    );
+  }, [entryNavigation, entryNavigationReady, libraryDir]);
 
   useEffect(() => {
     void (async () => {
@@ -1519,11 +1802,18 @@ export default function App() {
         setAdvancedFilterPresets(
           normalizeAdvancedFilterPresets(settings.advancedFilterPresets),
         );
+        const savedFilterStates = normalizeAdvancedFilterStates(
+          settings.advancedFilterStates,
+        );
+        advancedFilterStatesRef.current = savedFilterStates;
+        setAdvancedFilterStates(savedFilterStates);
+        setAdvancedFilterStatesLoaded(true);
         setLibraryMode(nextMode);
         setLocalLibraryDir(savedLocalDir);
         setServerUrl(savedServerUrl);
         setAuthToken(settings.authToken ?? "");
         setCurrentUser(settings.currentUser);
+        setEditorName(settings.editorName?.trim() ?? "");
         configureLibraryAccess(settings);
         if (nextMode === "remote" && savedServerUrl && settings.authToken) {
           setLibraryDir(savedServerUrl);
@@ -1543,6 +1833,25 @@ export default function App() {
       }
     })();
   }, []);
+
+  useEffect(() => {
+    if (libraryMode !== "local" || !libraryDir) {
+      setSourceUpdateConfig({ schemaVersion: 1, targets: [] });
+      setSourceUpdateRuns([]);
+      return;
+    }
+    void refreshSourceUpdates(libraryDir);
+  }, [libraryDir, libraryMode]);
+
+  useEffect(() => {
+    if (libraryMode !== "local" || !libraryDir) {
+      setAiProposalReview(undefined);
+      return;
+    }
+    setAiProposalReview(
+      storedAiProposalReview(localStorage.getItem(aiProposalReviewStorageKey(libraryDir))),
+    );
+  }, [libraryDir, libraryMode]);
 
   useEffect(() => {
     const preventContextMenu = (event: MouseEvent) => event.preventDefault();
@@ -1574,6 +1883,24 @@ export default function App() {
   }, [templateMenuOpenId]);
 
   useEffect(() => {
+    if (!sortMenuOpen) return;
+    const closeOnPointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (target instanceof Element && target.closest(".sort-menu-shell")) return;
+      setSortMenuOpen(false);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setSortMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", closeOnPointerDown);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOnPointerDown);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [sortMenuOpen]);
+
+  useEffect(() => {
     const onSyncState = (event: Event) => {
       const detail = (event as CustomEvent<{ state: string; text: string }>).detail;
       if (!detail?.text) return;
@@ -1589,6 +1916,78 @@ export default function App() {
       templates.find((template) => template.id === selectedTemplateId) ??
       templates[0],
     [selectedTemplateId, templates],
+  );
+
+  useEffect(() => {
+    const templateId = selectedBaseTemplate?.id ?? "";
+    if (
+      !advancedFilterStatesLoaded ||
+      !templateId ||
+      activeFilterTemplateId === templateId
+    ) {
+      return;
+    }
+    restoreAdvancedFiltersForTemplate(templateId);
+  }, [
+    activeFilterTemplateId,
+    advancedFilterStatesLoaded,
+    selectedBaseTemplate?.id,
+  ]);
+
+  useEffect(() => {
+    const templateId = selectedBaseTemplate?.id ?? "";
+    if (
+      !advancedFilterStatesLoaded ||
+      !templateId ||
+      activeFilterTemplateId !== templateId
+    ) {
+      return;
+    }
+    const nextFilters = cloneAdvancedFilters(advancedFilters);
+    if (
+      JSON.stringify(advancedFilterStatesRef.current[templateId]) ===
+      JSON.stringify(nextFilters)
+    ) {
+      return;
+    }
+    const nextStates = {
+      ...advancedFilterStatesRef.current,
+      [templateId]: nextFilters,
+    };
+    advancedFilterStatesRef.current = nextStates;
+    setAdvancedFilterStates(nextStates);
+    const timer = window.setTimeout(() => {
+      void persistSettings({ advancedFilterStates: nextStates }).catch((error) =>
+        setStatus({ tone: "warn", text: `筛选状态保存失败：${String(error)}` }),
+      );
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [
+    activeFilterTemplateId,
+    advancedFilterStatesLoaded,
+    advancedFilters,
+    selectedBaseTemplate?.id,
+  ]);
+
+  const pendingSourceUpdateCount = useMemo(
+    () =>
+      sourceUpdateRuns.reduce(
+        (count, run) => {
+          if (run.status === "superseded" || run.status === "abandoned") return count;
+          return (
+            count +
+            (run.status === "baseline-pending" ? 1 : 0) +
+            run.proposals.filter((proposal) => proposal.status === "pending").length
+          );
+        },
+        0,
+      ),
+    [sourceUpdateRuns],
+  );
+
+  const pendingAiProposalCount = useMemo(
+    () => aiProposalReview?.items.filter((item) => item.status === "pending").length ?? 0,
+    [aiProposalReview],
   );
 
   const selectedTemplate = useMemo(
@@ -1616,6 +2015,32 @@ export default function App() {
     [currentLanguage, entries, fallbackLanguage, templates],
   );
 
+  const iconAssetPreloadPlan = useMemo(
+    () => {
+      const localizedTemplateById = new Map(
+        templates.map((template) => [
+          template.id,
+          localizeTemplate(template, currentLanguage, fallbackLanguage),
+        ]),
+      );
+      return buildIconAssetPreloadPlan({
+        templateIcons: templates.flatMap((template) =>
+          template.iconImage
+            ? [{ templateId: template.id, path: template.iconImage }]
+            : [],
+        ),
+        entryIcons: localizedEntries.flatMap((entry) => {
+          const template = localizedTemplateById.get(entry.templateId);
+          if (!template) return [];
+          return entryIconRichImage(template, entry).frames.map(
+            (path, frameIndex) => ({ entryId: entry.id, frameIndex, path }),
+          );
+        }),
+      });
+    },
+    [currentLanguage, fallbackLanguage, localizedEntries, templates],
+  );
+
   const selectedBaseEntry = useMemo(
     () => entries.find((entry) => entry.id === selectedEntryId),
     [entries, selectedEntryId],
@@ -1624,6 +2049,57 @@ export default function App() {
   const selectedEntry = useMemo(
     () => localizedEntries.find((entry) => entry.id === selectedEntryId),
     [localizedEntries, selectedEntryId],
+  );
+
+  const navigationTabViews = useMemo(
+    () =>
+      entryNavigation.tabs.map((tab) => {
+        const entry = localizedEntries.find(
+          (item) =>
+            item.templateId === tab.location.templateId &&
+            item.id === tab.location.entryId,
+        );
+        const template = templates.find(
+          (item) => item.id === tab.location.templateId,
+        );
+        const visibleTemplate = template
+          ? localizeTemplate(template, currentLanguage, fallbackLanguage)
+          : undefined;
+        return {
+          id: tab.id,
+          label:
+            entry && visibleTemplate
+              ? entryTitle(visibleTemplate, entry)
+              : entry?.title ?? tab.location.entryId,
+        };
+      }),
+    [currentLanguage, entryNavigation.tabs, fallbackLanguage, localizedEntries, templates],
+  );
+
+  const navigationHistoryViews = useMemo(
+    () =>
+      entryNavigation.history.map((visit) => {
+        const entry = localizedEntries.find(
+          (item) =>
+            item.templateId === visit.location.templateId &&
+            item.id === visit.location.entryId,
+        );
+        const template = templates.find(
+          (item) => item.id === visit.location.templateId,
+        );
+        const visibleTemplate = template
+          ? localizeTemplate(template, currentLanguage, fallbackLanguage)
+          : undefined;
+        return {
+          ...visit,
+          label:
+            entry && visibleTemplate
+              ? entryTitle(visibleTemplate, entry)
+              : entry?.title ?? visit.location.entryId,
+          templateLabel: visibleTemplate?.name ?? visit.location.templateId,
+        };
+      }),
+    [currentLanguage, entryNavigation.history, fallbackLanguage, localizedEntries, templates],
   );
 
   const baseEntryById = useMemo(
@@ -1658,9 +2134,14 @@ export default function App() {
   const filteredEntries = useMemo(() => {
     const keyword = query.trim().toLowerCase();
     if (!selectedTemplate) return [];
-    const grouped = selectedGroup
-      ? templateEntries.filter((entry) => entryMatchesGroup(entry, selectedGroup))
+    const primaryGrouped = selectedGroup
+      ? templateEntries.filter((entry) =>
+          entryMatchesPrimaryGroup(entry, selectedTemplate, selectedGroup),
+        )
       : templateEntries;
+    const grouped = selectedSecondaryGroup
+      ? primaryGrouped.filter((entry) => entryGroupIds(entry).includes(selectedSecondaryGroup))
+      : primaryGrouped;
     const advancedFiltered = keyword
       ? grouped.filter((entry) => {
           const title = entryTitle(selectedTemplate, entry).toLowerCase();
@@ -1694,42 +2175,73 @@ export default function App() {
     fallbackLanguage,
     query,
     selectedGroup,
+    selectedSecondaryGroup,
     selectedTemplate,
     templateEntries,
   ]);
 
   const groupRows = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const group of selectedTemplate?.groupOptions ?? []) {
-      counts.set(group.id, 0);
-    }
-    let ungroupedCount = 0;
-    for (const entry of templateEntries) {
-      const groupIds = entryGroupIds(entry);
-      if (!groupIds.length) {
-        ungroupedCount += 1;
-        continue;
-      }
-      for (const groupId of groupIds) {
-        if (counts.has(groupId)) {
-          counts.set(groupId, (counts.get(groupId) ?? 0) + 1);
-        }
-      }
-    }
-    const rows = (selectedTemplate?.groupOptions ?? []).map((group) => ({
+    if (!selectedTemplate) return [];
+    const primaryOptions = groupOptionsAtLevel(selectedTemplate, 1);
+    const secondaryOptions = groupOptionsAtLevel(selectedTemplate, 2);
+    const primaryRows = primaryOptions.map((group) => ({
       id: group.id,
       label: groupOptionLabel(group, currentLanguage, fallbackLanguage),
-      count: counts.get(group.id) ?? 0,
+      level: 1 as const,
+      count: templateEntries.filter((entry) => entryGroupIds(entry).includes(group.id)).length,
     }));
-    if (ungroupedCount > 0) {
-      rows.push({ id: ungroupedGroupId, label: "未分组", count: ungroupedCount });
-    }
-    return rows.sort((a, b) => a.label.localeCompare(b.label));
-  }, [currentLanguage, fallbackLanguage, selectedTemplate, templateEntries]);
+    const ungroupedEntries = templateEntries.filter(
+      (entry) => !entryHasGroupAtLevel(selectedTemplate, entry, 1),
+    );
+    primaryRows.push({
+      id: ungroupedGroupId,
+      label: "未分组",
+      level: 1,
+      count: ungroupedEntries.length,
+    });
+    if (!selectedGroup) return primaryRows;
+    const primaryEntries =
+      selectedGroup === ungroupedGroupId
+        ? ungroupedEntries
+        : templateEntries.filter((entry) => entryGroupIds(entry).includes(selectedGroup));
+    const configuredSecondaryIds = new Set(
+      secondaryGroupOptionsForPrimary(
+        selectedTemplate,
+        selectedGroup === ungroupedGroupId ? "" : selectedGroup,
+      ).map((group) => group.id),
+    );
+    const secondaryRows = secondaryOptions
+      .filter(
+        (group) => {
+          const hasExplicitParents = (group.parentIds ?? []).length > 0;
+          return (
+            configuredSecondaryIds.has(group.id) ||
+            (!hasExplicitParents &&
+              primaryEntries.some((entry) => entryGroupIds(entry).includes(group.id)))
+          );
+        },
+      )
+      .map((group) => ({
+        id: group.id,
+        label: groupOptionLabel(group, currentLanguage, fallbackLanguage),
+        level: 2 as const,
+        count: primaryEntries.filter((entry) => entryGroupIds(entry).includes(group.id)).length,
+      }));
+    return [...primaryRows, ...secondaryRows];
+  }, [currentLanguage, fallbackLanguage, selectedGroup, selectedTemplate, templateEntries]);
+
+  const primaryGroupRows = groupRows.filter((group) => group.level === 1);
+  const secondaryGroupRows = groupRows.filter((group) => group.level === 2);
 
   const selectedGroupLabel = useMemo(
-    () => groupRows.find((group) => group.id === selectedGroup)?.label ?? "",
-    [groupRows, selectedGroup],
+    () =>
+      [
+        primaryGroupRows.find((group) => group.id === selectedGroup)?.label,
+        secondaryGroupRows.find((group) => group.id === selectedSecondaryGroup)?.label,
+      ]
+        .filter(Boolean)
+        .join(" / "),
+    [primaryGroupRows, secondaryGroupRows, selectedGroup, selectedSecondaryGroup],
   );
 
   const selectedTemplatePresetList = useMemo(
@@ -1797,6 +2309,26 @@ export default function App() {
     delete progressDismissTimers.current[taskId];
   }, []);
 
+  const cancelProgressTask = useCallback((taskId: string) => {
+    cancelledProgressTasks.current.add(taskId);
+    if (taskId.startsWith("wiki-v2-")) {
+      void cancelWikiV2Export(taskId);
+    }
+    setProgressTasks((current) => {
+      const task = current[taskId];
+      if (!task || task.done || task.failed) return current;
+      return {
+        ...current,
+        [taskId]: {
+          ...task,
+          cancellable: false,
+          message: "正在取消，将在当前条目完成后停止",
+          updatedAt: Date.now(),
+        },
+      };
+    });
+  }, []);
+
   useEffect(
     () => () => {
       for (const timer of Object.values(progressDismissTimers.current)) {
@@ -1809,6 +2341,7 @@ export default function App() {
   useEffect(() => {
     if (selectedTemplate) setDraftTemplate(cloneTemplate(selectedTemplate));
     setSelectedGroup("");
+    setSelectedSecondaryGroup("");
   }, [selectedTemplate]);
 
   useEffect(() => {
@@ -1822,10 +2355,17 @@ export default function App() {
   }, [hasUnsavedChanges]);
 
   useEffect(() => {
-    if (selectedGroup && !groupRows.some((group) => group.id === selectedGroup)) {
+    if (selectedGroup && !primaryGroupRows.some((group) => group.id === selectedGroup)) {
       setSelectedGroup("");
+      setSelectedSecondaryGroup("");
     }
-  }, [groupRows, selectedGroup]);
+    if (
+      selectedSecondaryGroup &&
+      !secondaryGroupRows.some((group) => group.id === selectedSecondaryGroup)
+    ) {
+      setSelectedSecondaryGroup("");
+    }
+  }, [primaryGroupRows, secondaryGroupRows, selectedGroup, selectedSecondaryGroup]);
 
   useEffect(() => {
     if (!libraryDir || templates.length === 0) {
@@ -1838,41 +2378,34 @@ export default function App() {
     const taskId = `asset-preload-${Date.now().toString(36)}`;
     const nextTemplateIcons: Record<string, string> = {};
     const nextEntryIcons: Record<string, string[]> = {};
-    const localizedTemplateById = new Map(
-      templates.map((template) => [
-        template.id,
-        localizeTemplate(template, currentLanguage, fallbackLanguage),
-      ]),
-    );
     type AssetJob =
       | { kind: "template"; templateId: string; path: string }
       | { kind: "entry"; entryId: string; frameIndex: number; path: string };
     const jobs: AssetJob[] = [];
-    for (const template of templates) {
-      if (!template.iconImage) continue;
-      if (/^(data:|blob:|https?:)/.test(template.iconImage)) {
-        nextTemplateIcons[template.id] = template.iconImage;
+    for (const asset of iconAssetPreloadPlan.templateIcons) {
+      if (/^(data:|blob:|https?:)/.test(asset.path)) {
+        nextTemplateIcons[asset.templateId] = asset.path;
       } else {
         jobs.push({
           kind: "template",
-          templateId: template.id,
-          path: template.iconImage,
+          templateId: asset.templateId,
+          path: asset.path,
         });
       }
     }
-    for (const entry of localizedEntries) {
-      const template = localizedTemplateById.get(entry.templateId);
-      if (!template) continue;
-      const richImage = entryIconRichImage(template, entry);
-      richImage.frames.forEach((path, frameIndex) => {
-        if (/^(data:|blob:|https?:)/.test(path)) {
-          const frames = nextEntryIcons[entry.id] ?? [];
-          frames[frameIndex] = path;
-          nextEntryIcons[entry.id] = frames;
-        } else {
-          jobs.push({ kind: "entry", entryId: entry.id, frameIndex, path });
-        }
-      });
+    for (const asset of iconAssetPreloadPlan.entryIcons) {
+      if (/^(data:|blob:|https?:)/.test(asset.path)) {
+        const frames = nextEntryIcons[asset.entryId] ?? [];
+        frames[asset.frameIndex] = asset.path;
+        nextEntryIcons[asset.entryId] = frames;
+      } else {
+        jobs.push({
+          kind: "entry",
+          entryId: asset.entryId,
+          frameIndex: asset.frameIndex,
+          path: asset.path,
+        });
+      }
     }
     setIconSources(nextTemplateIcons);
     setEntryIconSources(nextEntryIcons);
@@ -1973,17 +2506,15 @@ export default function App() {
       dismissProgressTask(taskId);
     };
   }, [
-    currentLanguage,
     dismissProgressTask,
-    fallbackLanguage,
+    iconAssetPreloadPlan.revision,
     libraryDir,
-    localizedEntries,
-    templates,
     updateProgressTask,
   ]);
 
   async function refreshLibrary(dir: string) {
     setLoading(true);
+    setEntryNavigationReady(false);
     if (libraryMode === "remote") {
       setSyncText("正在同步");
       setSyncTone("ok");
@@ -2028,23 +2559,37 @@ export default function App() {
           (a, b) =>
             new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
         );
+      setNavigationLinks(normalizeNavigationLinks(state.navigationLinks));
       setTemplates(nextTemplates);
       setEntries(nextEntries);
       setSavedEntries(entriesById(nextEntries));
       setDirtyEntryIds(new Set());
       setTemplateDirty(false);
+      const validLocations = new Set(
+        nextEntries.map((entry) => `${entry.templateId}\0${entry.id}`),
+      );
+      let nextNavigation = pruneEntryNavigationState(
+        storedEntryNavigation(dir),
+        (location) =>
+          validLocations.has(`${location.templateId}\0${location.entryId}`),
+      );
       const firstTemplate = nextTemplates[0];
-      setSelectedTemplateId((current) =>
-        nextTemplates.some((template) => template.id === current)
-          ? current
-          : firstTemplate?.id ?? "",
+      const firstEntry = nextEntries.find(
+        (entry) => entry.templateId === firstTemplate?.id,
       );
-      setSelectedEntryId((current) =>
-        nextEntries.some((entry) => entry.id === current)
-          ? current
-          : nextEntries.find((entry) => entry.templateId === firstTemplate?.id)
-              ?.id ?? "",
-      );
+      if (!activeEntryLocation(nextNavigation) && firstEntry) {
+        nextNavigation = openEntryNavigationTab(
+          nextNavigation,
+          { templateId: firstEntry.templateId, entryId: firstEntry.id },
+          makeId("tab"),
+          Date.now(),
+        );
+      }
+      const restoredLocation = activeEntryLocation(nextNavigation);
+      setEntryNavigation(nextNavigation);
+      setSelectedTemplateId(restoredLocation?.templateId ?? firstTemplate?.id ?? "");
+      setSelectedEntryId(restoredLocation?.entryId ?? "");
+      setEntryNavigationReady(true);
       setEntryView("preview");
       succeeded = true;
     } catch (error) {
@@ -2057,6 +2602,450 @@ export default function App() {
     } finally {
       setLoading(false);
     }
+  }
+
+  async function refreshSourceUpdates(dir = libraryDir) {
+    if (!dir || libraryMode !== "local") {
+      setSourceUpdateRuns([]);
+      return;
+    }
+    setSourceUpdatesLoading(true);
+    try {
+      const [config, runs] = await Promise.all([
+        loadSourceUpdateConfig(dir),
+        loadSourceUpdateRuns(dir),
+      ]);
+      setSourceUpdateConfig(config);
+      setSourceUpdateRuns(runs);
+    } catch (error) {
+      setStatus({ tone: "warn", text: String(error) });
+    } finally {
+      setSourceUpdatesLoading(false);
+    }
+  }
+
+  async function refreshLocalBackups(dir = libraryDir) {
+    if (!dir || libraryMode !== "local") {
+      setLocalBackupState({ backupRoot: "", snapshots: [] });
+      return false;
+    }
+    setLocalBackupsLoading(true);
+    try {
+      setLocalBackupState(await listLocalBackups(dir));
+      return true;
+    } catch (error) {
+      setStatus({ tone: "warn", text: `读取本地备份失败：${String(error)}` });
+      return false;
+    } finally {
+      setLocalBackupsLoading(false);
+    }
+  }
+
+  async function handleCreateLocalBackup(label: string) {
+    if (!libraryDir || libraryMode !== "local") return false;
+    setLocalBackupBusy(true);
+    try {
+      const snapshot = await createLocalBackup(
+        libraryDir,
+        label,
+        updateProgressTask,
+      );
+      setLocalBackupState(await listLocalBackups(libraryDir));
+      setStatus({ tone: "ok", text: `本地版本已保存：${snapshot.label}` });
+      return true;
+    } catch (error) {
+      setStatus({ tone: "warn", text: `保存本地版本失败：${String(error)}` });
+      return false;
+    } finally {
+      setLocalBackupBusy(false);
+    }
+  }
+
+  async function handleRestoreLocalBackup(snapshot: LocalBackupSnapshot) {
+    if (!libraryDir || libraryMode !== "local") return false;
+    setLocalBackupBusy(true);
+    try {
+      const result = await restoreLocalBackup(
+        libraryDir,
+        snapshot.id,
+        updateProgressTask,
+      );
+      clearLibraryAssetCache(libraryDir);
+      await refreshLibrary(libraryDir);
+      await refreshSourceUpdates(libraryDir);
+      setLocalBackupState(await listLocalBackups(libraryDir));
+      setStatus({
+        tone: result.cleanupWarning ? "warn" : "ok",
+        text: result.cleanupWarning
+          ? `已回退到“${result.restoredSnapshot.label}”。${result.cleanupWarning}`
+          : `已回退到“${result.restoredSnapshot.label}”，并保存了回退前应急版本。`,
+      });
+      return true;
+    } catch (error) {
+      setStatus({ tone: "warn", text: `回退失败，当前资料库未替换：${String(error)}` });
+      return false;
+    } finally {
+      setLocalBackupBusy(false);
+    }
+  }
+
+  async function handleDeleteLocalBackup(snapshot: LocalBackupSnapshot) {
+    if (!libraryDir || libraryMode !== "local") return false;
+    setLocalBackupBusy(true);
+    try {
+      setLocalBackupState(await deleteLocalBackup(libraryDir, snapshot.id));
+      setStatus({ tone: "ok", text: `已删除本地版本：${snapshot.label}` });
+      return true;
+    } catch (error) {
+      setStatus({ tone: "warn", text: `删除本地版本失败：${String(error)}` });
+      return false;
+    } finally {
+      setLocalBackupBusy(false);
+    }
+  }
+
+  function replaceSourceUpdateRun(run: SourceUpdateRun) {
+    setSourceUpdateRuns((current) =>
+      [run, ...current.filter((item) => item.id !== run.id)].sort((left, right) =>
+        right.createdAt.localeCompare(left.createdAt),
+      ),
+    );
+  }
+
+  async function handleAcceptSourceUpdateBaseline(runId: string) {
+    if (!libraryDir) return;
+    const run = await acceptSourceUpdateBaseline(libraryDir, runId);
+    replaceSourceUpdateRun(run);
+    setStatus({ tone: "ok", text: "Unity 源基线已确认。" });
+  }
+
+  async function handleSaveSourceUpdateRun(run: SourceUpdateRun) {
+    if (!libraryDir) return;
+    replaceSourceUpdateRun(await saveSourceUpdateRun(libraryDir, run));
+    setStatus({ tone: "ok", text: "AI 更新方案草稿已保存。" });
+  }
+
+  async function handleSaveSourceUpdateConfig(config: SourceUpdateConfig) {
+    if (!libraryDir) return;
+    setSourceUpdateConfig(await saveSourceUpdateConfig(libraryDir, config));
+    await refreshSourceUpdates(libraryDir);
+    setStatus({ tone: "ok", text: "源更新扫描范围已保存。" });
+  }
+
+  async function handleResolveSourceUpdate(
+    runId: string,
+    proposalId: string,
+    action: "apply" | "ignore",
+    entry?: KnowledgeEntry,
+  ) {
+    if (!libraryDir) return;
+    const sourceProposal = sourceUpdateRuns
+      .find((run) => run.id === runId)
+      ?.proposals.find((proposal) => proposal.id === proposalId);
+    if (
+      action === "apply" &&
+      sourceProposal?.changeType === "removed" &&
+      !(await askDeleteConfirmation({
+        kind: "entry",
+        name: sourceProposal.currentEntry?.title || sourceProposal.title,
+      }))
+    ) {
+      return;
+    }
+    let nextEntry = entry;
+    if (action === "apply" && sourceProposal?.changeType !== "moved") {
+      const updatedBy = requireEditorName();
+      if (!updatedBy) return;
+      if (nextEntry) nextEntry = { ...nextEntry, updatedBy };
+    }
+    const run = await resolveSourceUpdateProposal(
+      libraryDir,
+      runId,
+      proposalId,
+      action,
+      nextEntry,
+    );
+    replaceSourceUpdateRun(run);
+    const proposal = run.proposals.find((item) => item.id === proposalId);
+    if (action === "apply") {
+      if (proposal?.changeType === "removed" && proposal.currentEntry) {
+        setEntries((current) =>
+          current.filter((item) => item.id !== proposal.currentEntry?.id),
+        );
+        setSavedEntries((current) => {
+          const next = { ...current };
+          delete next[proposal.currentEntry!.id];
+          return next;
+        });
+      } else if (proposal?.proposedEntry) {
+        const nextEntry = normalizeEntry(
+          proposal.proposedEntry,
+          templates.find((template) => template.id === proposal.proposedEntry?.templateId),
+        );
+        setEntries((current) => {
+          const exists = current.some((item) => item.id === nextEntry.id);
+          return exists
+            ? current.map((item) => (item.id === nextEntry.id ? nextEntry : item))
+            : [nextEntry, ...current];
+        });
+        setSavedEntries((current) => ({ ...current, [nextEntry.id]: cloneEntry(nextEntry) }));
+      }
+    }
+    setStatus({
+      tone: "ok",
+      text:
+        action === "apply"
+          ? proposal?.changeType === "moved"
+            ? "源目录移动已接受，Wiki 条目内容未改动。"
+            : "更新方案已应用到本地资料库。"
+          : "更新方案已忽略。",
+    });
+    return run;
+  }
+
+  async function handleResolveSourceUpdateRunBatch(
+    runId: string,
+    action: "apply-ready" | "abandon" | "ignore-all",
+  ) {
+    if (!libraryDir) return;
+    const sourceRun = sourceUpdateRuns.find((run) => run.id === runId);
+    const applicable = sourceRun?.proposals.filter(
+      (proposal) =>
+        proposal.status === "pending" &&
+        proposal.aiStatus === "ready" &&
+        (["removed", "moved"].includes(proposal.changeType) || proposal.proposedEntry),
+    ) ?? [];
+    let updatedBy: string | undefined;
+    if (
+      action === "apply-ready" &&
+      applicable.some((proposal) => !["removed", "moved"].includes(proposal.changeType))
+    ) {
+      updatedBy = requireEditorName();
+      if (!updatedBy) return;
+    }
+    if (action === "apply-ready" && window.__TAURI_INTERNALS__) {
+      await createLocalBackup(
+        libraryDir,
+        `应用源更新前：${runId}`,
+        updateProgressTask,
+      );
+      setLocalBackupState(await listLocalBackups(libraryDir));
+    }
+    const run = await resolveSourceUpdateRunBatch(
+      libraryDir,
+      runId,
+      action,
+      updatedBy,
+    );
+    replaceSourceUpdateRun(run);
+    if (action === "apply-ready") {
+      clearLibraryAssetCache(libraryDir);
+      await refreshLibrary(libraryDir);
+    }
+    const remaining = run.proposals.filter((proposal) => proposal.status === "pending").length;
+    setStatus({
+      tone: "ok",
+      text:
+        action === "apply-ready"
+          ? remaining
+            ? `已应用 ${applicable.length} 个已就绪更新，另有 ${remaining} 个项目仍需审核。`
+            : `已应用全部 ${applicable.length} 个源更新。`
+          : action === "abandon"
+          ? "本批源更新已放弃，下次扫描会重新比对。"
+          : "本批源更新已全部忽略，后续扫描不会重复出现。",
+    });
+    return run;
+  }
+
+  function persistAiProposalReviewState(next?: AiProposalReview) {
+    setAiProposalReview(next);
+    if (!libraryDir || libraryMode !== "local") return;
+    const key = aiProposalReviewStorageKey(libraryDir);
+    if (next) localStorage.setItem(key, JSON.stringify(next));
+    else localStorage.removeItem(key);
+  }
+
+  async function handleImportAiProposal() {
+    if (!libraryDir || libraryMode !== "local") return;
+    const file = await chooseAiProposalFile();
+    if (!file) return;
+    const raw = JSON.parse(file.text) as unknown;
+    const review = parseAiProposalReview(
+      raw,
+      file.fileName,
+      templates,
+      entries,
+      navigationLinks,
+    );
+    review.sourcePath = "sourcePath" in file ? file.sourcePath : undefined;
+    persistAiProposalReviewState(review);
+    setAiProposalOpen(true);
+    setStatus({
+      tone: "ok",
+      text: `已导入 AI 提案：${review.items.length} 个审核项目。`,
+    });
+  }
+
+  function updateAiProposalItemStatus(
+    review: AiProposalReview,
+    itemId: string,
+    status: AiProposalReviewItem["status"],
+  ) {
+    return {
+      ...review,
+      items: review.items.map((item) =>
+        item.id === itemId ? { ...item, status } : item,
+      ),
+    };
+  }
+
+  function assertAiProposalDependencies(
+    review: AiProposalReview,
+    item: AiProposalReviewItem,
+    additionalEntryIds: Iterable<string> = [],
+  ) {
+    if (item.kind === "entry" && item.proposedEntry) {
+      const templateItem = review.items.find(
+        (candidate) =>
+          candidate.kind === "template" &&
+          candidate.targetId === item.proposedEntry?.templateId,
+      );
+      if (templateItem && templateItem.status !== "applied") {
+        throw new Error("请先应用这个条目依赖的知识类型提案。");
+      }
+    }
+    if (item.kind === "navigation") {
+      const missing = missingAiProposalNavigationTargets(
+        item,
+        entries,
+        additionalEntryIds,
+      );
+      if (missing.length) {
+        throw new Error(`请先应用导航目标条目：${missing.join("、")}`);
+      }
+    }
+  }
+
+  async function applyAiProposalItem(
+    review: AiProposalReview,
+    item: AiProposalReviewItem,
+    updatedBy: string,
+  ) {
+    const resolvedAt = nowIso();
+    if (item.proposedTemplate) {
+      await saveTemplate(libraryDir, {
+        ...item.proposedTemplate,
+        updatedAt: resolvedAt,
+      });
+      return;
+    }
+    if (item.proposedEntry) {
+      const assets = review.assets.filter(
+        (asset) => asset.entryId === item.proposedEntry?.id,
+      );
+      if (assets.length) {
+        if (!review.sourcePath) {
+          throw new Error("AI 提案附件缺少原始 proposal.json 路径，请重新导入提案。");
+        }
+        await importAiProposalAssets(
+          libraryDir,
+          review.sourcePath,
+          assets,
+        );
+      }
+      await saveEntry(libraryDir, {
+        ...item.proposedEntry,
+        updatedAt: resolvedAt,
+        updatedBy,
+      });
+      return;
+    }
+    if (item.proposedNavigation) {
+      await saveNavigationLinks(libraryDir, item.proposedNavigation);
+      return;
+    }
+    throw new Error("AI 提案项目没有可应用的内容。");
+  }
+
+  async function handleResolveAiProposal(
+    itemId: string,
+    action: "apply" | "ignore",
+  ) {
+    if (!aiProposalReview || !libraryDir) return;
+    const item = aiProposalReview.items.find((candidate) => candidate.id === itemId);
+    if (!item || item.status !== "pending") return;
+    if (action === "ignore") {
+      persistAiProposalReviewState(
+        updateAiProposalItemStatus(aiProposalReview, item.id, "ignored"),
+      );
+      setStatus({ tone: "ok", text: "AI 提案项目已忽略。" });
+      return;
+    }
+    const conflict = aiProposalItemConflict(item, templates, entries, navigationLinks);
+    if (conflict) throw new Error(conflict);
+    const updatedBy = item.kind === "entry" ? requireEditorName() : editorName.trim();
+    if (item.kind === "entry" && !updatedBy) return;
+    const appliedEntryIds = aiProposalReview.items
+      .filter((candidate) => candidate.kind === "entry" && candidate.status === "applied")
+      .map((candidate) => candidate.targetId);
+    assertAiProposalDependencies(aiProposalReview, item, appliedEntryIds);
+    await applyAiProposalItem(aiProposalReview, item, updatedBy);
+    persistAiProposalReviewState(
+      updateAiProposalItemStatus(aiProposalReview, item.id, "applied"),
+    );
+    await refreshLibrary(libraryDir);
+    setStatus({ tone: "ok", text: "AI 提案项目已应用到本地资料库。" });
+  }
+
+  async function handleApplyAllAiProposals() {
+    if (!aiProposalReview || !libraryDir) return;
+    const pending = aiProposalReview.items.filter((item) => item.status === "pending");
+    if (!pending.length) return;
+    const updatedBy = pending.some((item) => item.kind === "entry")
+      ? requireEditorName()
+      : editorName.trim();
+    if (pending.some((item) => item.kind === "entry") && !updatedBy) return;
+
+    if (window.__TAURI_INTERNALS__) {
+      await createLocalBackup(
+        libraryDir,
+        `应用 AI 提案前：${aiProposalReview.sourceName}`,
+        updateProgressTask,
+      );
+      setLocalBackupState(await listLocalBackups(libraryDir));
+    }
+
+    let working = aiProposalReview;
+    const appliedEntryIds = new Set(
+      working.items
+        .filter((item) => item.kind === "entry" && item.status === "applied")
+        .map((item) => item.targetId),
+    );
+    try {
+      for (const item of pending) {
+        const conflict = aiProposalItemConflict(item, templates, entries, navigationLinks);
+        if (conflict) throw new Error(`${item.title}：${conflict}`);
+        assertAiProposalDependencies(working, item, appliedEntryIds);
+        await applyAiProposalItem(working, item, updatedBy);
+        if (item.kind === "entry") appliedEntryIds.add(item.targetId);
+        working = updateAiProposalItemStatus(working, item.id, "applied");
+      }
+    } catch (error) {
+      persistAiProposalReviewState(working);
+      await refreshLibrary(libraryDir);
+      throw error;
+    }
+    persistAiProposalReviewState(working);
+    await refreshLibrary(libraryDir);
+    setStatus({
+      tone: "ok",
+      text: `已应用 ${pending.length} 个 AI 提案项目。`,
+    });
+  }
+
+  function handleClearAiProposal() {
+    persistAiProposalReviewState(undefined);
+    setStatus({ tone: "ok", text: "AI 提案审核记录已清除。" });
   }
 
   function openSettings(tab: SettingsTab = "library") {
@@ -2072,7 +3061,9 @@ export default function App() {
     currentUser: AuthUser | undefined;
     displayLanguage: LanguageCode;
     fallbackLanguage: LanguageCode;
+    editorName: string;
     advancedFilterPresets: AdvancedFilterPresetMap;
+    advancedFilterStates: AdvancedFilterStateMap;
   }>) {
     const nextSettings = {
       libraryMode,
@@ -2082,11 +3073,33 @@ export default function App() {
       currentUser,
       displayLanguage: currentLanguage,
       fallbackLanguage,
+      editorName,
       advancedFilterPresets,
+      advancedFilterStates,
       ...patch,
     };
     configureLibraryAccess(nextSettings);
     await saveSettings(nextSettings);
+  }
+
+  async function handleSaveEditorName(value: string) {
+    const nextName = value.trim();
+    await persistSettings({ editorName: nextName });
+    setEditorName(nextName);
+    setStatus({
+      tone: nextName ? "ok" : "warn",
+      text: nextName
+        ? `人员名称已保存：${nextName}`
+        : "人员名称已清空，填写后才能保存条目。",
+    });
+  }
+
+  function requireEditorName() {
+    const name = editorName.trim();
+    if (name) return name;
+    setStatus({ tone: "warn", text: "请先在设置中填写人员名称，再保存条目。" });
+    openSettings("library");
+    return "";
   }
 
   function askUnsavedChoice(scope: UnsavedScope) {
@@ -2100,6 +3113,19 @@ export default function App() {
     unsavedPromptResolver.current?.(choice);
     unsavedPromptResolver.current = undefined;
     setUnsavedPrompt(undefined);
+  }
+
+  function askDeleteConfirmation(prompt: DeleteConfirmation) {
+    setDeleteConfirmation(prompt);
+    return new Promise<boolean>((resolve) => {
+      deleteConfirmationResolver.current = resolve;
+    });
+  }
+
+  function resolveDeleteConfirmation(confirmed: boolean) {
+    deleteConfirmationResolver.current?.(confirmed);
+    deleteConfirmationResolver.current = undefined;
+    setDeleteConfirmation(undefined);
   }
 
   function markEntryDirty(entryId: string) {
@@ -2207,8 +3233,25 @@ export default function App() {
 
   function clearAdvancedFilters() {
     setSelectedGroup("");
-    setAdvancedFilters(defaultAdvancedFilterState());
+    setSelectedSecondaryGroup("");
+    setAdvancedFilters((current) => ({
+      ...defaultAdvancedFilterState(),
+      sortKey: current.sortKey,
+      sortDirection: current.sortDirection,
+    }));
     setAdvancedPresetName("");
+  }
+
+  function restoreAdvancedFiltersForTemplate(templateId: string) {
+    setActiveFilterTemplateId(templateId);
+    setAdvancedFilters(
+      cloneAdvancedFilters(
+        advancedFilterStatesRef.current[templateId] ?? defaultAdvancedFilterState(),
+      ),
+    );
+    setAdvancedPresetName("");
+    setAdvancedFilterOpen(false);
+    setSortMenuOpen(false);
   }
 
   async function persistAdvancedFilterPresets(next: AdvancedFilterPresetMap) {
@@ -2224,7 +3267,11 @@ export default function App() {
     const nextPreset: AdvancedFilterPreset = {
       id: existing?.id ?? makeId("filter"),
       name,
-      filters: cloneAdvancedFilters(advancedFilters),
+      filters: {
+        ...cloneAdvancedFilters(advancedFilters),
+        sortKey: defaultSortKey,
+        sortDirection: defaultSortDirection,
+      },
       updatedAt: nowIso(),
     };
     const nextList = existing
@@ -2241,7 +3288,11 @@ export default function App() {
   function loadAdvancedFilterPreset(presetId: string) {
     const preset = selectedTemplatePresetList.find((item) => item.id === presetId);
     if (!preset) return;
-    setAdvancedFilters(cloneAdvancedFilters(preset.filters));
+    setAdvancedFilters((current) => ({
+      ...cloneAdvancedFilters(preset.filters),
+      sortKey: current.sortKey,
+      sortDirection: current.sortDirection,
+    }));
     setAdvancedPresetName(preset.name);
     setAdvancedFilterOpen(true);
     setStatus({ tone: "ok", text: "筛选方案已加载。" });
@@ -2279,15 +3330,111 @@ export default function App() {
   }
 
   function selectTemplate(templateId: string) {
-    setSelectedTemplateId(templateId);
-    setSelectedEntryId(
-      entries.find((entry) => entry.templateId === templateId)?.id ?? "",
-    );
-    setEntryView("preview");
+    const entry = entries.find((item) => item.templateId === templateId);
+    if (entry) {
+      applyNavigationTarget({ templateId, entryId: entry.id });
+    } else {
+      setEntryNavigation((current) => suspendEntryNavigation(current));
+      setSelectedTemplateId(templateId);
+      setSelectedEntryId("");
+      setEntryView("preview");
+    }
     setSelectedGroup("");
-    setAdvancedFilters(defaultAdvancedFilterState());
-    setAdvancedPresetName("");
-    setAdvancedFilterOpen(false);
+    setSelectedSecondaryGroup("");
+    restoreAdvancedFiltersForTemplate(templateId);
+  }
+
+  async function handleSaveNavigationLinks(next: NavigationLinksFile) {
+    if (!libraryDir || libraryMode !== "local") return;
+    const saved = await saveNavigationLinks(libraryDir, normalizeNavigationLinks(next));
+    setNavigationLinks(normalizeNavigationLinks(saved));
+    setStatus({ tone: "ok", text: "导航链接表已保存。" });
+  }
+
+  function showEntryNavigationState(next: ReturnType<typeof emptyEntryNavigationState>) {
+    setEntryNavigation(next);
+    const location = activeEntryLocation(next);
+    if (!location) {
+      setSelectedEntryId("");
+      return;
+    }
+    setSelectedTemplateId(location.templateId);
+    setSelectedEntryId(location.entryId);
+    setEntryView("preview");
+    if (navigationChangesTemplate(selectedTemplateId, location)) {
+      setSelectedGroup("");
+      setSelectedSecondaryGroup("");
+    }
+    restoreAdvancedFiltersForTemplate(location.templateId);
+  }
+
+  function applyNavigationTarget(target: EntryLocation, openInNewTab = false) {
+    const targetEntry = entries.find(
+      (entry) =>
+        entry.templateId === target.templateId && entry.id === target.entryId,
+    );
+    if (!targetEntry) {
+      setStatus({ tone: "warn", text: "导航目标不存在或已被删除。" });
+      return;
+    }
+    const next = openInNewTab
+      ? openEntryNavigationTab(entryNavigation, target, makeId("tab"), Date.now())
+      : navigateActiveEntryTab(
+          entryNavigation,
+          target,
+          makeId("tab"),
+          Date.now(),
+        );
+    showEntryNavigationState(next);
+  }
+
+  function handleNavigateToEntry(target: EntryLocation, openInNewTab = false) {
+    void guardActiveUnsaved(() => applyNavigationTarget(target, openInNewTab));
+  }
+
+  function handleNavigateBack() {
+    void guardActiveUnsaved(() =>
+      showEntryNavigationState(goBackInEntryTab(entryNavigation, Date.now())),
+    );
+  }
+
+  function handleNavigateForward() {
+    void guardActiveUnsaved(() =>
+      showEntryNavigationState(goForwardInEntryTab(entryNavigation, Date.now())),
+    );
+  }
+
+  function handleActivateEntryTab(tabId: string) {
+    void guardActiveUnsaved(() =>
+      showEntryNavigationState(
+        activateEntryNavigationTab(entryNavigation, tabId, Date.now()),
+      ),
+    );
+  }
+
+  function handleCloseEntryTab(tabId: string) {
+    void guardActiveUnsaved(() =>
+      showEntryNavigationState(closeEntryNavigationTab(entryNavigation, tabId)),
+    );
+  }
+
+  function handleNewEntryTab() {
+    const location = activeEntryLocation(entryNavigation);
+    if (!location) return;
+    void guardActiveUnsaved(() =>
+      showEntryNavigationState(
+        openEntryNavigationTab(
+          entryNavigation,
+          location,
+          makeId("tab"),
+          Date.now(),
+        ),
+      ),
+    );
+  }
+
+  function handleClearEntryHistory() {
+    setEntryNavigation((current) => clearEntryNavigationHistory(current));
   }
 
   function openTemplateEditor(template: KnowledgeTemplate) {
@@ -2363,7 +3510,9 @@ export default function App() {
       currentUser: session.user,
       displayLanguage: currentLanguage,
       fallbackLanguage,
+      editorName,
       advancedFilterPresets,
+      advancedFilterStates,
     };
     configureLibraryAccess(nextSettings);
     setLibraryMode("remote");
@@ -2420,6 +3569,8 @@ export default function App() {
 
   async function handleNewEntry() {
     if (!selectedTemplate || !libraryDir) return;
+    const updatedBy = requireEditorName();
+    if (!updatedBy) return;
     const createdAt = nowIso();
     const values = valuesFromTemplate(selectedTemplate);
     const entry: KnowledgeEntry = {
@@ -2427,9 +3578,12 @@ export default function App() {
       templateId: selectedTemplate.id,
       title: "未命名知识",
       groupIds:
-        selectedGroup && selectedGroup !== ungroupedGroupId
-          ? [selectedGroup]
-          : [],
+        [
+          ...(selectedGroup && selectedGroup !== ungroupedGroupId
+            ? [selectedGroup]
+            : []),
+          ...(selectedSecondaryGroup ? [selectedSecondaryGroup] : []),
+        ],
       values,
       translations: {
         [currentLanguage]: {
@@ -2439,12 +3593,19 @@ export default function App() {
       },
       createdAt,
       updatedAt: createdAt,
+      updatedBy,
     };
     await saveEntry(libraryDir, entry);
     setEntries((current) => [entry, ...current]);
     setSavedEntries((current) => ({ ...current, [entry.id]: cloneEntry(entry) }));
     clearEntryDirty(entry.id);
-    setSelectedEntryId(entry.id);
+    const nextNavigation = navigateActiveEntryTab(
+      entryNavigation,
+      { templateId: entry.templateId, entryId: entry.id },
+      makeId("tab"),
+      Date.now(),
+    );
+    showEntryNavigationState(nextNavigation);
     setEntryView("edit");
     setStatus({ tone: "ok", text: "已创建新知识。" });
   }
@@ -2453,6 +3614,8 @@ export default function App() {
     if (!libraryDir || !selectedTemplate || !selectedEntry || !selectedBaseEntry) {
       return false;
     }
+    const updatedBy = requireEditorName();
+    if (!updatedBy) return false;
     const missing = selectedTemplate.fields.filter((field) =>
       requiredMissing(field, selectedEntry.values[field.id]),
     );
@@ -2471,6 +3634,7 @@ export default function App() {
         entryTitle(selectedTemplate, selectedEntry),
       ),
       updatedAt: nowIso(),
+      updatedBy,
     };
     await saveEntry(libraryDir, next);
     setEntries((current) =>
@@ -2493,75 +3657,155 @@ export default function App() {
 
   async function handleDeleteEntry() {
     if (!libraryDir || !selectedEntry) return;
-    if (!window.confirm("删除这条知识？")) return;
+    const name = selectedTemplate
+      ? entryTitle(selectedTemplate, selectedEntry)
+      : selectedEntry.title;
+    if (!(await askDeleteConfirmation({ kind: "entry", name }))) return;
     await deleteEntry(libraryDir, selectedEntry.templateId, selectedEntry.id);
-    setEntries((current) =>
-      current.filter((entry) => entry.id !== selectedEntry.id),
-    );
+    const nextEntries = entries.filter((entry) => entry.id !== selectedEntry.id);
+    setEntries(nextEntries);
     setSavedEntries((current) => {
       const next = { ...current };
       delete next[selectedEntry.id];
       return next;
     });
     clearEntryDirty(selectedEntry.id);
-    setSelectedEntryId("");
+    const validLocations = new Set(
+      nextEntries.map((entry) => `${entry.templateId}\0${entry.id}`),
+    );
+    showEntryNavigationState(
+      pruneEntryNavigationState(
+        entryNavigation,
+        (location) =>
+          validLocations.has(`${location.templateId}\0${location.entryId}`),
+      ),
+    );
     setStatus({ tone: "ok", text: "知识已删除。" });
   }
 
   function handleOpenExportDialog() {
     if (!libraryDir || !selectedBaseTemplate || !selectedBaseEntry) return;
-    setExportDialogOpen(true);
+    setExportDialogMode("entry");
   }
 
   async function handleExportEntry(
-    languages: LanguageCode[],
+    language: LanguageCode,
     exportDir: string,
   ) {
     if (!libraryDir || !selectedBaseTemplate || !selectedBaseEntry) {
       return false;
     }
     try {
-      const exportedPaths: string[] = [];
-      for (const language of languages) {
-        const exportTemplate = localizeTemplate(
-          selectedBaseTemplate,
-          language,
-          fallbackLanguage,
-        );
-        const exportEntry = localizeEntry(
-          selectedBaseEntry,
-          language,
-          fallbackLanguage,
-          selectedBaseTemplate,
-        );
-        const markdown = renderMarkdownTemplate(
-          exportTemplate,
-          exportEntry,
-          language,
-          fallbackLanguage,
-        );
-        const fileName = exportFileName(
-          entryTitle(exportTemplate, exportEntry),
-          language,
-        );
-        const exportedPath = await exportEntryMarkdown(
-          libraryDir,
-          exportEntry.templateId,
-          exportEntry.id,
-          fileName,
-          markdown,
-          exportDir,
-        );
-        exportedPaths.push(exportedPath);
-      }
+      const exportTemplate = localizeTemplate(
+        selectedBaseTemplate,
+        language,
+        fallbackLanguage,
+      );
+      const exportEntry = localizeEntry(
+        selectedBaseEntry,
+        language,
+        fallbackLanguage,
+        selectedBaseTemplate,
+      );
+      const title = safeExportName(entryTitle(exportTemplate, exportEntry));
+      const markdown = stateMachineBlocksToMarkdown(
+        renderMarkdownExport(exportTemplate, exportEntry, language, fallbackLanguage),
+      );
+      const exportedPath = await exportEntryPackage(
+        libraryDir,
+        exportEntry.templateId,
+        exportEntry.id,
+        [title],
+        `${title}.md`,
+        markdown,
+        collectExportAssetPaths(exportTemplate, exportEntry),
+        exportDir,
+      );
       setStatus({
         tone: "ok",
-        text: `已导出 ${exportedPaths.length} 个 MD：${exportDir}`,
+        text: `条目已导出：${exportedPath}`,
       });
       return true;
     } catch (error) {
       setStatus({ tone: "warn", text: String(error) });
       return false;
+    }
+  }
+
+  async function handleExportWikiV2(exportDir: string) {
+    if (!libraryDir || libraryMode !== "local") return false;
+    const preparation = prepareWikiV2Export({ templates, entries, navigationLinks });
+    if (preparation.errors.length) {
+      setStatus({ tone: "warn", text: preparation.errors[0] });
+      return false;
+    }
+    const taskId = makeId("wiki-v2");
+    cancelledProgressTasks.current.delete(taskId);
+    updateProgressTask({
+      ...makeLocalProgressTask(
+        taskId,
+        "Unity Exporter V2",
+        "准备完整快照",
+        0,
+        preparation.request.locales.reduce(
+          (total, locale) => total + locale.articles.length,
+          0,
+        ),
+        "正在校验身份和十种语言",
+      ),
+      cancellable: true,
+    });
+    void runWikiV2Export(taskId, exportDir, preparation);
+    return true;
+  }
+
+  async function runWikiV2Export(
+    taskId: string,
+    exportDir: string,
+    preparation: WikiV2Preparation,
+  ) {
+    if (!libraryDir) return;
+    try {
+      const result = await exportWikiV2(
+        libraryDir,
+        exportDir,
+        taskId,
+        preparation.request,
+        (task) => updateProgressTask({ ...task, cancellable: !task.done && !task.failed }),
+      );
+      updateProgressTask({
+        ...makeLocalProgressTask(
+          taskId,
+          "Unity Exporter V2",
+          "导出完成",
+          1,
+          1,
+          `已发布 ${result.localeCount} 个语言快照，${result.articleCount} 篇文章`,
+          true,
+        ),
+      });
+      setStatus({
+        tone: "ok",
+        text: `Unity Wiki V2 已导出到 ${result.exportRoot}；分类 ${result.categoryReport.level1}/${result.categoryReport.level2}/${result.categoryReport.level3}`,
+      });
+    } catch (error) {
+      const cancelled = cancelledProgressTasks.current.has(taskId);
+      updateProgressTask({
+        ...makeLocalProgressTask(
+          taskId,
+          "Unity Exporter V2",
+          cancelled ? "已取消" : "导出失败",
+          0,
+          1,
+          cancelled ? "已在发布前取消，原快照未改变" : String(error),
+          cancelled,
+          !cancelled,
+        ),
+        cancelled,
+      });
+      setStatus({ tone: "warn", text: cancelled ? "Unity V2 导出已取消。" : String(error) });
+    } finally {
+      cancelledProgressTasks.current.delete(taskId);
     }
   }
 
@@ -2593,7 +3837,7 @@ export default function App() {
     );
     if (!template || !libraryDir) return false;
     const sourceEntries = entries.filter((entry) => entry.templateId === template.id);
-    const exportEntries = filterEntriesForExport(sourceEntries, groupIds);
+    const exportEntries = filterEntriesForExport(sourceEntries, groupIds, template);
     if (!exportEntries.length) {
       setStatus({ tone: "warn", text: "没有符合条件的知识可导出。" });
       return false;
@@ -2679,9 +3923,13 @@ export default function App() {
     const knownGroupIds = new Set(
       (selectedTemplate.groupOptions ?? []).map((group) => group.id),
     );
-    const nextGroupIds = [...new Set(groupIds)].filter((groupId) =>
-      knownGroupIds.has(groupId),
+    const unknownExistingIds = entryGroupIds(selectedBaseEntry).filter(
+      (groupId) => !knownGroupIds.has(groupId),
     );
+    const nextGroupIds = [
+      ...unknownExistingIds,
+      ...[...new Set(groupIds)].filter((groupId) => knownGroupIds.has(groupId)),
+    ];
     markEntryDirty(selectedBaseEntry.id);
     setEntries((current) =>
       current.map((entry) =>
@@ -2821,6 +4069,15 @@ export default function App() {
     if (!libraryDir || !draftTemplate) return;
     const existing = templates.find((template) => template.id === draftTemplate.id);
     if (!existing) {
+      if (
+        !(await askDeleteConfirmation({
+          kind: "template",
+          name: draftTemplate.name,
+          unsaved: true,
+        }))
+      ) {
+        return;
+      }
       setDraftTemplate(selectedTemplate ? cloneTemplate(selectedTemplate) : undefined);
       setTemplateEditorOpen(false);
       setTemplateDirty(false);
@@ -2830,10 +4087,15 @@ export default function App() {
     const relatedCount = entries.filter(
       (entry) => entry.templateId === existing.id,
     ).length;
-    const message = relatedCount
-      ? `删除这个知识类型？同时会删除 ${relatedCount} 条知识内容。`
-      : "删除这个知识类型？";
-    if (!window.confirm(message)) return;
+    if (
+      !(await askDeleteConfirmation({
+        kind: "template",
+        name: existing.name,
+        relatedCount,
+      }))
+    ) {
+      return;
+    }
     await deleteTemplate(libraryDir, existing.id);
     const nextTemplates = templates.filter(
       (template) => template.id !== existing.id,
@@ -2846,11 +4108,18 @@ export default function App() {
     setSavedEntries(entriesById(nextEntries));
     setDirtyEntryIds(new Set());
     const nextSelectedTemplateId = nextTemplates[0]?.id ?? "";
-    setSelectedTemplateId(nextSelectedTemplateId);
-    setSelectedEntryId(
-      nextEntries.find((entry) => entry.templateId === nextSelectedTemplateId)
-        ?.id ?? "",
+    const validLocations = new Set(
+      nextEntries.map((entry) => `${entry.templateId}\0${entry.id}`),
     );
+    const nextNavigation = pruneEntryNavigationState(
+      entryNavigation,
+      (location) =>
+        validLocations.has(`${location.templateId}\0${location.entryId}`),
+    );
+    showEntryNavigationState(nextNavigation);
+    if (!activeEntryLocation(nextNavigation)) {
+      setSelectedTemplateId(nextSelectedTemplateId);
+    }
     setDraftTemplate(nextTemplates[0] ? cloneTemplate(nextTemplates[0]) : undefined);
     setIconSources((current) => {
       const next = { ...current };
@@ -2930,6 +4199,41 @@ export default function App() {
     });
   }
 
+  function updateEntryExportMetadata(
+    patch: Pick<KnowledgeEntry, "exportStatus" | "exportSortOrder">,
+  ) {
+    if (!selectedBaseEntry) return;
+    markEntryDirty(selectedBaseEntry.id);
+    setEntries((current) =>
+      current.map((entry) =>
+        entry.id === selectedBaseEntry.id ? { ...entry, ...patch } : entry,
+      ),
+    );
+  }
+
+  useEffect(() => {
+    const handleNavigationShortcut = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      if (event.altKey && event.key === "ArrowLeft") {
+        event.preventDefault();
+        handleNavigateBack();
+      } else if (event.altKey && event.key === "ArrowRight") {
+        event.preventDefault();
+        handleNavigateForward();
+      } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "t") {
+        event.preventDefault();
+        handleNewEntryTab();
+      } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "w") {
+        const activeTab = activeEntryNavigationTab(entryNavigation);
+        if (!activeTab) return;
+        event.preventDefault();
+        handleCloseEntryTab(activeTab.id);
+      }
+    };
+    window.addEventListener("keydown", handleNavigationShortcut);
+    return () => window.removeEventListener("keydown", handleNavigationShortcut);
+  });
+
   if (loading) {
     return <LoadingScreen task={loadingProgress} />;
   }
@@ -2938,6 +4242,9 @@ export default function App() {
     libraryMode === "remote"
       ? Boolean(libraryDir && currentUser)
       : Boolean(libraryDir);
+  const bulkExportRunning = Object.values(progressTasks).some(
+    (task) => task.id.startsWith("wiki-v2-") && !task.done && !task.failed,
+  );
 
   return (
     <main className="app-shell">
@@ -2955,6 +4262,68 @@ export default function App() {
         <div />
 
         <div className="topbar-right">
+          <button
+            className="topbar-export-all"
+            disabled={
+              libraryMode !== "local" ||
+              !libraryDir ||
+              !entries.length ||
+              bulkExportRunning
+            }
+            onClick={() =>
+              void guardActiveUnsaved(() => setExportDialogMode("v2"))
+            }
+            title="导出 Unity Wiki V2 完整快照"
+          >
+            <Boxes size={18} />
+            Unity V2
+          </button>
+          <button
+            className="topbar-local-backups"
+            disabled={libraryMode !== "local" || !libraryDir}
+            onClick={() =>
+              void guardActiveUnsaved(async () => {
+                setLocalBackupsOpen(true);
+                await refreshLocalBackups();
+              })
+            }
+            title="本地备份"
+          >
+            <DatabaseBackup size={18} />
+            备份
+          </button>
+          <button
+            className="topbar-navigation-links"
+            disabled={libraryMode !== "local" || !libraryDir}
+            onClick={() => setNavigationLinksOpen(true)}
+            title="导航链接管理"
+          >
+            <Link2 size={18} />
+            链接
+          </button>
+          <button
+            className={`topbar-ai-proposals ${pendingAiProposalCount ? "has-pending" : ""}`}
+            disabled={libraryMode !== "local" || !libraryDir}
+            onClick={() => void guardActiveUnsaved(() => setAiProposalOpen(true))}
+            title="AI 提案审核"
+          >
+            <Sparkles size={18} />
+            AI 提案
+            {pendingAiProposalCount > 0 && <em>{pendingAiProposalCount}</em>}
+          </button>
+          <button
+            className={`topbar-source-updates ${pendingSourceUpdateCount ? "has-pending" : ""}`}
+            disabled={libraryMode !== "local" || !libraryDir}
+            onClick={() => {
+              setSourceUpdatesOpen(true);
+              void refreshSourceUpdates();
+            }}
+            title="源更新审核"
+          >
+            <GitCompareArrows size={18} />
+            源更新
+            {pendingSourceUpdateCount > 0 && <em>{pendingSourceUpdateCount}</em>}
+          </button>
           <span className={`sync-pill ${syncTone}`}>
             {libraryMode === "remote"
               ? `${currentUser?.username ?? "未登录"} · ${syncText}`
@@ -3070,22 +4439,58 @@ export default function App() {
             <>
             <button
               className={`group-row ${selectedGroup === "" ? "active" : ""}`}
-              onClick={() => void guardActiveUnsaved(() => setSelectedGroup(""))}
+              onClick={() =>
+                void guardActiveUnsaved(() => {
+                  setSelectedGroup("");
+                  setSelectedSecondaryGroup("");
+                })
+              }
             >
               <span>全部</span>
               <em>{templateEntries.length}</em>
             </button>
-            {groupRows.map((group) => (
-              <button
-                className={`group-row ${
-                  selectedGroup === group.id ? "active" : ""
-                }`}
-                key={group.id}
-                onClick={() => void guardActiveUnsaved(() => setSelectedGroup(group.id))}
-              >
-                <span>{group.label}</span>
-                <em>{group.count}</em>
-              </button>
+            {primaryGroupRows.map((group) => (
+              <div className="group-branch" key={group.id}>
+                <button
+                  className={`group-row ${
+                    selectedGroup === group.id && !selectedSecondaryGroup ? "active" : ""
+                  }`}
+                  onClick={() =>
+                    void guardActiveUnsaved(() => {
+                      setSelectedGroup(group.id);
+                      setSelectedSecondaryGroup("");
+                    })
+                  }
+                >
+                  <span>
+                    {selectedGroup === group.id && secondaryGroupRows.length > 0 && (
+                      <ChevronDown size={14} />
+                    )}
+                    {group.label}
+                  </span>
+                  <em>{group.count}</em>
+                </button>
+                {selectedGroup === group.id && secondaryGroupRows.length > 0 && (
+                  <div className="secondary-group-list">
+                    {secondaryGroupRows.map((secondary) => (
+                      <button
+                        className={`group-row secondary ${
+                          selectedSecondaryGroup === secondary.id ? "active" : ""
+                        }`}
+                        key={secondary.id}
+                        onClick={() =>
+                          void guardActiveUnsaved(() =>
+                            setSelectedSecondaryGroup(secondary.id),
+                          )
+                        }
+                      >
+                        <span>{secondary.label}</span>
+                        <em>{secondary.count}</em>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             ))}
             </>
           ) : (
@@ -3111,18 +4516,54 @@ export default function App() {
               placeholder="搜索名称、字段、标签..."
             />
           </label>
-          <button
-            className={`advanced-filter-toggle ${
-              advancedFilterOpen ? "active" : ""
-            }`}
-            disabled={!hasLibrary || !selectedTemplate}
-            onClick={() => setAdvancedFilterOpen((current) => !current)}
-            title="高级筛选"
-          >
-            <Filter size={16} />
-            <span>筛选</span>
-            {advancedFilterCount > 0 && <em>{advancedFilterCount}</em>}
-          </button>
+          <div className="list-tool-actions">
+            <button
+              className={`advanced-filter-toggle ${
+                advancedFilterOpen ? "active" : ""
+              }`}
+              disabled={!hasLibrary || !selectedTemplate}
+              onClick={() => {
+                setSortMenuOpen(false);
+                setAdvancedFilterOpen((current) => !current);
+              }}
+              title="高级筛选"
+            >
+              <Filter size={16} />
+              <span>筛选</span>
+              {advancedFilterCount > 0 && <em>{advancedFilterCount}</em>}
+            </button>
+            <div className="sort-menu-shell">
+              <button
+                aria-expanded={sortMenuOpen}
+                aria-haspopup="dialog"
+                className={`sort-toggle ${sortMenuOpen ? "active" : ""}`}
+                disabled={!hasLibrary || !selectedTemplate}
+                onClick={() => {
+                  setAdvancedFilterOpen(false);
+                  setSortMenuOpen((current) => !current);
+                }}
+                title={
+                  selectedTemplate
+                    ? `当前按${sortKeyLabel(advancedFilters.sortKey, selectedTemplate)}${
+                        sortDirectionLabels[advancedFilters.sortDirection]
+                      }排列`
+                    : "条目排序"
+                }
+              >
+                <ArrowUpDown size={16} />
+                <span>排序</span>
+                <ChevronDown size={14} />
+              </button>
+              {selectedTemplate && (
+                <EntrySortMenu
+                  filters={advancedFilters}
+                  open={sortMenuOpen}
+                  template={selectedTemplate}
+                  onFiltersChange={setAdvancedFilters}
+                />
+              )}
+            </div>
+          </div>
         </div>
 
         {selectedTemplate && (
@@ -3136,7 +4577,10 @@ export default function App() {
             template={selectedTemplate}
             onClearAll={clearAdvancedFilters}
             onClearQuery={() => setQuery("")}
-            onClearSelectedGroup={() => setSelectedGroup("")}
+            onClearSelectedGroup={() => {
+              setSelectedGroup("");
+              setSelectedSecondaryGroup("");
+            }}
             onFiltersChange={setAdvancedFilters}
           />
         )}
@@ -3168,7 +4612,7 @@ export default function App() {
           )}
           {hasLibrary && filteredEntries.length === 0 && (
             <div className="empty-note">
-              {query || selectedGroup || hasActiveAdvancedFilters(advancedFilters)
+              {query || selectedGroup || selectedSecondaryGroup || hasActiveAdvancedFilters(advancedFilters)
                 ? "没有符合筛选条件的知识。"
                 : "当前没有知识。"}
             </div>
@@ -3179,10 +4623,12 @@ export default function App() {
                 selectedEntry?.id === entry.id ? "active" : ""
               }`}
               key={entry.id}
-              onClick={() => void guardActiveUnsaved(() => {
-                setSelectedEntryId(entry.id);
-                setEntryView("preview");
-              })}
+              onClick={(event) =>
+                handleNavigateToEntry(
+                  { templateId: entry.templateId, entryId: entry.id },
+                  event.ctrlKey || event.metaKey,
+                )
+              }
             >
               <div
                 className="entry-icon"
@@ -3225,6 +4671,20 @@ export default function App() {
       </section>
 
       <section className="workspace">
+        <EntryNavigationBar
+          activeTabId={entryNavigation.activeTabId}
+          canGoBack={Boolean(activeEntryNavigationTab(entryNavigation)?.backStack.length)}
+          canGoForward={Boolean(activeEntryNavigationTab(entryNavigation)?.forwardStack.length)}
+          history={navigationHistoryViews}
+          tabs={navigationTabViews}
+          onActivateTab={handleActivateEntryTab}
+          onBack={handleNavigateBack}
+          onClearHistory={handleClearEntryHistory}
+          onCloseTab={handleCloseEntryTab}
+          onForward={handleNavigateForward}
+          onHistorySelect={(location) => handleNavigateToEntry(location)}
+          onNewTab={handleNewEntryTab}
+        />
         <div className="workspace-tabs">
           {selectedTemplate && selectedEntry && (
             <>
@@ -3260,10 +4720,13 @@ export default function App() {
         <EntryEditor
           emptyLanguages={selectedEntryLanguageEmpty}
           entry={selectedEntry}
+          entries={entries}
           fallbackLanguage={fallbackLanguage}
           language={currentLanguage}
           libraryDir={libraryDir}
           markdown={previewMarkdown}
+          navigationLinks={navigationLinks}
+          onNavigateToEntry={handleNavigateToEntry}
           onDelete={handleDeleteEntry}
           onEdit={() => setEntryView("edit")}
           onExport={handleOpenExportDialog}
@@ -3271,6 +4734,7 @@ export default function App() {
           onSelectLanguage={(language) => void handleChangeLanguage(language)}
           onStatus={setStatus}
           onUpdateGroups={updateEntryGroups}
+          onUpdateExportMetadata={updateEntryExportMetadata}
           onUpdateValue={updateEntryValue}
           template={selectedTemplate}
           view={entryView}
@@ -3279,6 +4743,7 @@ export default function App() {
       </div>
       <ProgressDock
         tasks={Object.values(progressTasks)}
+        onCancel={cancelProgressTask}
         onDismiss={dismissProgressTask}
       />
       <AdvancedFilterDialog
@@ -3323,6 +4788,7 @@ export default function App() {
       <SettingsDialog
         activeTab={settingsTab}
         currentUser={currentUser}
+        editorName={editorName}
         fallbackLanguage={fallbackLanguage}
         libraryDir={libraryDir}
         libraryMode={libraryMode}
@@ -3343,18 +4809,86 @@ export default function App() {
           handleRemoteAuth(action, nextServerUrl, username, password)
         }
         onRemoteLogout={() => void logoutRemote()}
+        onSaveEditorName={handleSaveEditorName}
         onSelectTab={setSettingsTab}
         onToggleSidebar={() => setSidebarCollapsed((current) => !current)}
         onUpdateRemoteUser={(userId, patch) => patchRemoteUser(userId, patch)}
       />
-      <ExportMarkdownDialog
+      <NavigationLinksDialog
+        entries={entries}
+        fallbackLanguage={fallbackLanguage}
+        language={currentLanguage}
+        navigationLinks={navigationLinks}
+        open={navigationLinksOpen}
+        templates={templates}
+        onClose={() => setNavigationLinksOpen(false)}
+        onSave={(next) => handleSaveNavigationLinks(next)}
+        onStatus={setStatus}
+      />
+      <LocalBackupDialog
+        backupState={localBackupState}
+        busy={localBackupBusy}
+        loading={localBackupsLoading}
+        onClose={() => setLocalBackupsOpen(false)}
+        onCreate={handleCreateLocalBackup}
+        onDelete={handleDeleteLocalBackup}
+        onRestore={handleRestoreLocalBackup}
+        open={localBackupsOpen}
+      />
+      <AiProposalDialog
+        entries={entries}
+        navigationLinks={navigationLinks}
+        open={aiProposalOpen}
+        review={aiProposalReview}
+        templates={templates}
+        onApplyAll={handleApplyAllAiProposals}
+        onClear={handleClearAiProposal}
+        onClose={() => setAiProposalOpen(false)}
+        onImport={handleImportAiProposal}
+        onResolve={handleResolveAiProposal}
+        onStatus={setStatus}
+      />
+      <SourceUpdateDialog
+        config={sourceUpdateConfig}
+        fallbackLanguage={fallbackLanguage}
+        language={currentLanguage}
+        libraryDir={libraryDir}
+        loading={sourceUpdatesLoading}
+        open={sourceUpdatesOpen}
+        runs={sourceUpdateRuns}
+        templates={templates}
+        onAcceptBaseline={(runId) => handleAcceptSourceUpdateBaseline(runId)}
+        onClose={() => setSourceUpdatesOpen(false)}
+        onRefresh={() => refreshSourceUpdates()}
+        onResolve={(runId, proposalId, action, entry) =>
+          handleResolveSourceUpdate(runId, proposalId, action, entry)
+        }
+        onResolveAll={(runId, action) =>
+          handleResolveSourceUpdateRunBatch(runId, action)
+        }
+        onSaveRun={(run) => handleSaveSourceUpdateRun(run)}
+        onSaveConfig={(config) => handleSaveSourceUpdateConfig(config)}
+        onStatus={setStatus}
+      />
+      <ExportEntryDialog
         currentLanguage={currentLanguage}
         emptyLanguages={selectedEntryLanguageEmpty}
         open={
-          exportDialogOpen && Boolean(selectedBaseTemplate && selectedBaseEntry)
+          exportDialogMode === "entry" &&
+          Boolean(selectedBaseTemplate && selectedBaseEntry)
         }
-        onClose={() => setExportDialogOpen(false)}
+        onClose={() => setExportDialogMode(null)}
         onExport={handleExportEntry}
+      />
+      <WikiV2ExportDialog
+        entries={entries}
+        libraryDir={libraryDir}
+        navigationLinks={navigationLinks}
+        onClose={() => setExportDialogMode(null)}
+        onExport={handleExportWikiV2}
+        onStatus={setStatus}
+        open={exportDialogMode === "v2"}
+        templates={templates}
       />
       <TemplateExportDialog
         currentLanguage={currentLanguage}
@@ -3370,6 +4904,12 @@ export default function App() {
         open={Boolean(unsavedPrompt)}
         scope={unsavedPrompt?.scope}
         onChoose={resolveUnsavedPrompt}
+      />
+      <DeleteConfirmationDialog
+        confirmation={deleteConfirmation}
+        onCancel={() => resolveDeleteConfirmation(false)}
+        onConfirm={() => resolveDeleteConfirmation(true)}
+        open={Boolean(deleteConfirmation)}
       />
     </main>
   );
@@ -3468,6 +5008,83 @@ function fieldFilterLabel(
     return `${field.label}${operator}${filter.numberValue ?? ""}`;
   }
   return `${field.label}${operator}${filter.value ? `：${filter.value}` : ""}`;
+}
+
+function EntrySortMenu({
+  filters,
+  open,
+  template,
+  onFiltersChange,
+}: {
+  filters: AdvancedEntryFilterState;
+  open: boolean;
+  template: KnowledgeTemplate;
+  onFiltersChange: AdvancedFiltersSetter;
+}) {
+  if (!open) return null;
+  const selectedFieldId = sortFieldId(filters.sortKey);
+  const selectedFieldExists = template.fields.some(
+    (field) => field.id === selectedFieldId,
+  );
+  return (
+    <div aria-label="条目排序" className="sort-menu" role="dialog">
+      <div className="sort-menu-heading">
+        <span>排序字段</span>
+        <strong>{sortKeyLabel(filters.sortKey, template)}</strong>
+      </div>
+      <label>
+        <span>字段</span>
+        <select
+          aria-label="条目排序字段"
+          value={filters.sortKey}
+          onChange={(event) =>
+            onFiltersChange((current) => ({
+              ...current,
+              sortKey: event.target.value as AdvancedSortKey,
+            }))
+          }
+        >
+          <optgroup label="系统字段">
+            {builtInSortKeys.map((value) => (
+              <option key={value} value={value}>
+                {sortKeyLabels[value]}
+              </option>
+            ))}
+          </optgroup>
+          <optgroup label="条目字段">
+            {selectedFieldId && !selectedFieldExists && (
+              <option value={filters.sortKey}>{selectedFieldId}（字段已删除）</option>
+            )}
+            {template.fields.map((field) => (
+              <option key={field.id} value={`field:${field.id}`}>
+                {field.label} ({field.id})
+              </option>
+            ))}
+          </optgroup>
+        </select>
+      </label>
+      <div className="sort-direction-control" aria-label="排序方向">
+        <button
+          className={filters.sortDirection === "asc" ? "active" : ""}
+          onClick={() =>
+            onFiltersChange((current) => ({ ...current, sortDirection: "asc" }))
+          }
+        >
+          <ArrowUp size={15} />
+          升序
+        </button>
+        <button
+          className={filters.sortDirection === "desc" ? "active" : ""}
+          onClick={() =>
+            onFiltersChange((current) => ({ ...current, sortDirection: "desc" }))
+          }
+        >
+          <ArrowDown size={15} />
+          降序
+        </button>
+      </div>
+    </div>
+  );
 }
 
 function AdvancedFilterChips({
@@ -3623,28 +5240,6 @@ function AdvancedFilterChips({
       </button>,
     );
   }
-  if (
-    filters.sortKey !== defaultSortKey ||
-    filters.sortDirection !== defaultSortDirection
-  ) {
-    chips.push(
-      <button
-        className="filter-chip"
-        key="sort"
-        onClick={() =>
-          onFiltersChange((current) => ({
-            ...current,
-            sortKey: defaultSortKey,
-            sortDirection: defaultSortDirection,
-          }))
-        }
-      >
-        排序：{sortKeyLabels[filters.sortKey]} {sortDirectionLabels[filters.sortDirection]}
-        <X size={12} />
-      </button>,
-    );
-  }
-
   if (!chips.length) return null;
   return (
     <div className="filter-chip-bar">
@@ -4200,47 +5795,11 @@ function AdvancedFilterPanel({
         </div>
       </div>
 
-      <div className="advanced-filter-section">
-        <div className="advanced-filter-heading">
-          <strong>排序</strong>
-        </div>
-        <div className="advanced-filter-grid">
-          <label>
-            <span>字段</span>
-            <select
-              value={filters.sortKey}
-              onChange={(event) =>
-                updateFilter({ sortKey: event.target.value as AdvancedSortKey })
-              }
-            >
-              {Object.entries(sortKeyLabels).map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            <span>方向</span>
-            <select
-              value={filters.sortDirection}
-              onChange={(event) =>
-                updateFilter({
-                  sortDirection: event.target.value as AdvancedSortDirection,
-                })
-              }
-            >
-              <option value="desc">降序</option>
-              <option value="asc">升序</option>
-            </select>
-          </label>
-        </div>
-      </div>
     </section>
   );
 }
 
-function ExportMarkdownDialog({
+function ExportEntryDialog({
   currentLanguage,
   emptyLanguages,
   onClose,
@@ -4250,12 +5809,11 @@ function ExportMarkdownDialog({
   currentLanguage: LanguageCode;
   emptyLanguages: LanguageEmptyMap;
   onClose: () => void;
-  onExport: (languages: LanguageCode[], exportDir: string) => Promise<boolean>;
+  onExport: (language: LanguageCode, exportDir: string) => Promise<boolean>;
   open: boolean;
 }) {
-  const [selectedLanguages, setSelectedLanguages] = useState<LanguageCode[]>([
-    currentLanguage,
-  ]);
+  const [selectedLanguage, setSelectedLanguage] =
+    useState<LanguageCode>(currentLanguage);
   const [exportDir, setExportDir] = useState("");
   const [busy, setBusy] = useState(false);
   const [choosingDir, setChoosingDir] = useState(false);
@@ -4263,7 +5821,7 @@ function ExportMarkdownDialog({
 
   useEffect(() => {
     if (!open) return;
-    setSelectedLanguages([currentLanguage]);
+    setSelectedLanguage(currentLanguage);
     setExportDir("");
     setBusy(false);
     setChoosingDir(false);
@@ -4272,16 +5830,7 @@ function ExportMarkdownDialog({
 
   if (!open) return null;
 
-  const canExport =
-    selectedLanguages.length > 0 && Boolean(exportDir.trim()) && !busy;
-
-  function toggleLanguage(language: LanguageCode) {
-    setSelectedLanguages((current) =>
-      current.includes(language)
-        ? current.filter((item) => item !== language)
-        : [...current, language],
-    );
-  }
+  const canExport = Boolean(exportDir.trim()) && !busy;
 
   async function handleChooseDirectory() {
     setLocalError("");
@@ -4300,7 +5849,7 @@ function ExportMarkdownDialog({
     if (!canExport) return;
     setLocalError("");
     setBusy(true);
-    const ok = await onExport(selectedLanguages, exportDir.trim());
+    const ok = await onExport(selectedLanguage, exportDir.trim());
     setBusy(false);
     if (ok) onClose();
   }
@@ -4312,11 +5861,11 @@ function ExportMarkdownDialog({
         if (!busy && event.target === event.currentTarget) onClose();
       }}
     >
-      <section aria-label="导出 Markdown" className="export-dialog" role="dialog">
+      <section aria-label="导出条目" className="export-dialog" role="dialog">
         <div className="export-dialog-header">
           <div>
-            <span>导出 MD</span>
-            <strong>选择语言和导出路径</strong>
+            <span>导出条目</span>
+            <strong>每个条目包含一个 Markdown 和关联资源</strong>
           </div>
           <button aria-label="关闭" disabled={busy} onClick={onClose}>
             <X size={16} />
@@ -4327,25 +5876,10 @@ function ExportMarkdownDialog({
           <section className="export-section">
             <div className="export-section-heading">
               <span>语言</span>
-              <div className="dialog-heading-actions">
-                <button
-                  disabled={busy}
-                  onClick={() =>
-                    setSelectedLanguages(
-                      supportedLanguages.map((item) => item.code),
-                    )
-                  }
-                >
-                  全选
-                </button>
-                <button disabled={busy} onClick={() => setSelectedLanguages([])}>
-                  清空
-                </button>
-              </div>
             </div>
             <div className="export-language-list">
               {supportedLanguages.map((language) => {
-                const checked = selectedLanguages.includes(language.code);
+                const checked = selectedLanguage === language.code;
                 const maybeEmpty = emptyLanguages[language.code];
                 return (
                   <label
@@ -4355,8 +5889,9 @@ function ExportMarkdownDialog({
                     <input
                       checked={checked}
                       disabled={busy}
-                      type="checkbox"
-                      onChange={() => toggleLanguage(language.code)}
+                      name="entry-export-language"
+                      type="radio"
+                      onChange={() => setSelectedLanguage(language.code)}
                     />
                     <span
                       aria-hidden="true"
@@ -4403,6 +5938,204 @@ function ExportMarkdownDialog({
           >
             <Download size={16} />
             {busy ? "导出中" : "开始导出"}
+          </button>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function WikiV2ExportDialog({
+  entries,
+  libraryDir,
+  navigationLinks,
+  onClose,
+  onExport,
+  onStatus,
+  open,
+  templates,
+}: {
+  entries: KnowledgeEntry[];
+  libraryDir: string;
+  navigationLinks: NavigationLinksFile;
+  onClose: () => void;
+  onExport: (exportDir: string) => Promise<boolean>;
+  onStatus: (status: Status) => void;
+  open: boolean;
+  templates: KnowledgeTemplate[];
+}) {
+  const [identity, setIdentity] = useState<WikiV2IdentityStatus>();
+  const [exportDir, setExportDir] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [loadingIdentity, setLoadingIdentity] = useState(false);
+  const [localError, setLocalError] = useState("");
+  const preparation = useMemo(
+    () =>
+      open
+        ? prepareWikiV2Export({ entries, navigationLinks, templates })
+        : undefined,
+    [entries, navigationLinks, open, templates],
+  );
+
+  useEffect(() => {
+    if (!open || !libraryDir) return;
+    setExportDir("");
+    setLocalError("");
+    setLoadingIdentity(true);
+    void inspectWikiV2Identity(libraryDir)
+      .then(setIdentity)
+      .catch((error) => setLocalError(String(error)))
+      .finally(() => setLoadingIdentity(false));
+  }, [libraryDir, open]);
+
+  if (!open || !preparation) return null;
+
+  const entryKeys = new Set<string>();
+  const assetPaths = new Set<string>();
+  for (const locale of preparation.request.locales) {
+    for (const article of locale.articles) {
+      entryKeys.add(article.entryKey);
+      for (const asset of article.assets) assetPaths.add(asset.sourcePath);
+    }
+  }
+  const canExport =
+    identity?.ready &&
+    Boolean(exportDir.trim()) &&
+    preparation.errors.length === 0 &&
+    !busy;
+
+  async function handleMigrate() {
+    setLocalError("");
+    setBusy(true);
+    try {
+      const selected = await chooseWikiIdSeedFile();
+      if (!selected) return;
+      const next = await migrateWikiV2Identity(
+        libraryDir,
+        selected.text,
+        wikiV2MigrationEntries(templates, entries),
+      );
+      setIdentity(next);
+      onStatus({
+        tone: "ok",
+        text: `身份迁移完成：${next.identityCount} 条身份记录。`,
+      });
+    } catch (error) {
+      setLocalError(String(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleChooseDirectory() {
+    setLocalError("");
+    try {
+      const selected = await chooseExportDirectory();
+      if (selected) setExportDir(selected);
+    } catch (error) {
+      setLocalError(String(error));
+    }
+  }
+
+  async function handleConfirm() {
+    if (!canExport) return;
+    setBusy(true);
+    const ok = await onExport(exportDir.trim());
+    setBusy(false);
+    if (ok) onClose();
+  }
+
+  return (
+    <div
+      className="export-dialog-overlay"
+      onMouseDown={(event) => {
+        if (!busy && event.target === event.currentTarget) onClose();
+      }}
+    >
+      <section aria-label="Unity Exporter V2" className="export-dialog wiki-v2-dialog" role="dialog">
+        <div className="export-dialog-header">
+          <div>
+            <span>完整快照</span>
+            <strong>Unity Exporter V2</strong>
+          </div>
+          <button aria-label="关闭" disabled={busy} onClick={onClose}>
+            <X size={16} />
+          </button>
+        </div>
+        <div className="export-dialog-content">
+          <section className="export-section">
+            <div className="export-section-heading">
+              <span>身份表</span>
+              {!loadingIdentity && !identity?.ready && (
+                <button disabled={busy} onClick={() => void handleMigrate()}>
+                  <Upload size={16} />
+                  选择 Seed 并迁移
+                </button>
+              )}
+            </div>
+            <div className={`wiki-v2-status ${identity?.ready ? "ready" : "blocked"}`}>
+              {loadingIdentity ? <RefreshCw size={18} /> : identity?.ready ? <ShieldCheck size={18} /> : <AlertCircle size={18} />}
+              <div>
+                <strong>
+                  {loadingIdentity
+                    ? "正在检查身份表"
+                    : identity?.ready
+                      ? `已就绪 · ${identity.activeCount}/${identity.identityCount}`
+                      : "等待 WikiIdSeed.json"}
+                </strong>
+                <span>{identity?.path ?? "exporter-v2/identities.json"}</span>
+              </div>
+            </div>
+          </section>
+
+          <section className="export-section">
+            <div className="export-section-heading">
+              <span>语言快照</span>
+              <strong>
+                {entryKeys.size} 个条目 · {assetPaths.size} 个资源 · 分类 {preparation.categoryCounts.level1}/
+                {preparation.categoryCounts.level2}/{preparation.categoryCounts.level3}
+              </strong>
+            </div>
+            <div className="wiki-v2-locale-grid">
+              {wikiV2Locales.map(({ locale }) => {
+                const packageDraft = preparation.request.locales.find((item) => item.locale === locale);
+                return (
+                  <div key={locale}>
+                    <strong>{locale}</strong>
+                    <span>{packageDraft?.articles.length ?? 0}</span>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          <section className="export-section">
+            <div className="export-section-heading"><span>输出父目录</span></div>
+            <div className="export-path-row">
+              <div>
+                <span>导出到</span>
+                <strong>{exportDir || "尚未选择"}</strong>
+              </div>
+              <button disabled={busy} onClick={() => void handleChooseDirectory()}>
+                <FolderOpen size={16} />
+                选择路径
+              </button>
+            </div>
+          </section>
+
+          {(preparation.errors.length > 0 || preparation.warnings.length > 0) && (
+            <div className="wiki-v2-messages">
+              {preparation.errors.map((message) => <p className="error" key={message}>{message}</p>)}
+              {preparation.warnings.map((message) => <p key={message}>{message}</p>)}
+            </div>
+          )}
+          {localError && <p className="export-error">{localError}</p>}
+        </div>
+        <div className="export-dialog-actions">
+          <button disabled={busy} onClick={onClose}>取消</button>
+          <button className="setting-primary" disabled={!canExport} onClick={() => void handleConfirm()}>
+            <Boxes size={16} />
+            发布十语言快照
           </button>
         </div>
       </section>
@@ -4457,19 +6190,27 @@ function TemplateExportDialog({
     let ungroupedCount = 0;
     for (const entry of entries) {
       const groupIds = entry.groupIds ?? [];
-      if (!groupIds.length) {
+      if (!entryHasGroupAtLevel(visibleTemplate, entry, 1)) {
         ungroupedCount += 1;
-        continue;
       }
       for (const groupId of groupIds) {
         counts.set(groupId, (counts.get(groupId) ?? 0) + 1);
       }
     }
+    const hasHierarchy = (visibleTemplate.groupOptions ?? []).some(
+      (group) => group.level === 1 || group.level === 2,
+    );
     return [
       ...(visibleTemplate.groupOptions ?? []).map((group) => ({
         count: counts.get(group.id) ?? 0,
         id: group.id,
-        label: groupOptionLabel(group, currentLanguage, fallbackLanguage),
+        label: hasHierarchy
+          ? `${groupOptionLevel(group) === 1 ? "一级" : "二级"} · ${groupOptionLabel(
+              group,
+              currentLanguage,
+              fallbackLanguage,
+            )}`
+          : groupOptionLabel(group, currentLanguage, fallbackLanguage),
       })),
       {
         count: ungroupedCount,
@@ -4733,6 +6474,65 @@ function UnsavedChangesDialog({
   );
 }
 
+function DeleteConfirmationDialog({
+  confirmation,
+  onCancel,
+  onConfirm,
+  open,
+}: {
+  confirmation?: DeleteConfirmation;
+  onCancel: () => void;
+  onConfirm: () => void;
+  open: boolean;
+}) {
+  if (!open || !confirmation) return null;
+  const isTemplate = confirmation.kind === "template";
+  const title = confirmation.unsaved
+    ? "放弃未保存的知识类型"
+    : isTemplate
+      ? "删除知识类型"
+      : "删除条目";
+  const warning = confirmation.unsaved
+    ? "这个知识类型还没有保存，放弃后当前编辑内容会丢失。"
+    : isTemplate && confirmation.relatedCount
+      ? `同时会永久删除该类型下的 ${confirmation.relatedCount} 个条目。`
+      : confirmation.kind === "entry"
+        ? "删除后会从 Unity V2 完整快照中移除并保留身份墓碑；仍需查阅的旧内容请改为“已弃用”。"
+        : "删除后无法恢复。";
+  return (
+    <div className="delete-confirm-overlay">
+      <section
+        aria-label={title}
+        aria-modal="true"
+        className="delete-confirm-dialog"
+        role="alertdialog"
+      >
+        <div className="delete-confirm-heading">
+          <AlertCircle size={20} />
+          <div>
+            <span>{isTemplate ? "知识类型" : "知识条目"}</span>
+            <strong>{title}</strong>
+          </div>
+        </div>
+        <p>
+          确定要删除“<strong>{confirmation.name}</strong>”吗？
+        </p>
+        <small>{warning}</small>
+        <div className="delete-confirm-actions">
+          <button onClick={onCancel}>
+            <X size={16} />
+            取消
+          </button>
+          <button className="delete-confirm-primary" onClick={onConfirm}>
+            <Trash2 size={16} />
+            {confirmation.unsaved ? "放弃" : "确认删除"}
+          </button>
+        </div>
+      </section>
+    </div>
+  );
+}
+
 function TemplateEditorDialog({
   draftTemplate,
   emptyLanguages,
@@ -4814,9 +6614,1610 @@ function TemplateEditorDialog({
   );
 }
 
+function LocalBackupDialog({
+  backupState,
+  busy,
+  loading,
+  onClose,
+  onCreate,
+  onDelete,
+  onRestore,
+  open,
+}: {
+  backupState: LocalBackupState;
+  busy: boolean;
+  loading: boolean;
+  onClose: () => void;
+  onCreate: (label: string) => Promise<boolean>;
+  onDelete: (snapshot: LocalBackupSnapshot) => Promise<boolean>;
+  onRestore: (snapshot: LocalBackupSnapshot) => Promise<boolean>;
+  open: boolean;
+}) {
+  const [label, setLabel] = useState("");
+  const [deleteCandidate, setDeleteCandidate] =
+    useState<LocalBackupSnapshot>();
+  const [restoreCandidate, setRestoreCandidate] =
+    useState<LocalBackupSnapshot>();
+
+  useEffect(() => {
+    if (!open) {
+      setDeleteCandidate(undefined);
+      setRestoreCandidate(undefined);
+    }
+  }, [open]);
+
+  if (!open) return null;
+
+  async function saveCurrentVersion() {
+    if (await onCreate(label)) setLabel("");
+  }
+
+  async function confirmRestore() {
+    if (!restoreCandidate) return;
+    if (await onRestore(restoreCandidate)) setRestoreCandidate(undefined);
+  }
+
+  async function confirmDelete() {
+    if (!deleteCandidate) return;
+    if (await onDelete(deleteCandidate)) setDeleteCandidate(undefined);
+  }
+
+  return (
+    <>
+      <div className="local-backup-overlay">
+        <section
+          aria-label="本地备份"
+          aria-modal="true"
+          className="local-backup-dialog"
+          role="dialog"
+        >
+          <header className="local-backup-header">
+            <div>
+              <span>本地资料库</span>
+              <strong>备份版本线</strong>
+            </div>
+            <button
+              className="icon-button neutral"
+              disabled={busy}
+              onClick={onClose}
+              title="关闭"
+            >
+              <X size={18} />
+            </button>
+          </header>
+
+          <div className="local-backup-create">
+            <label>
+              <span>版本说明</span>
+              <input
+                disabled={busy}
+                maxLength={120}
+                placeholder="例如：补全瓦片说明"
+                value={label}
+                onChange={(event) => setLabel(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !busy) void saveCurrentVersion();
+                }}
+              />
+            </label>
+            <button
+              className="local-backup-primary"
+              disabled={busy || loading}
+              onClick={() => void saveCurrentVersion()}
+            >
+              <DatabaseBackup size={17} />
+              {busy ? "处理中" : "保存并推送"}
+            </button>
+          </div>
+
+          <div className="local-backup-location" title={backupState.backupRoot}>
+            <ShieldCheck size={15} />
+            <span>{backupState.backupRoot || "备份目录将在首次保存时创建"}</span>
+          </div>
+
+          <div className="local-backup-timeline">
+            {loading ? (
+              <div className="local-backup-empty">正在读取本地版本...</div>
+            ) : backupState.snapshots.length === 0 ? (
+              <div className="local-backup-empty">还没有本地版本。</div>
+            ) : (
+              backupState.snapshots.map((snapshot) => (
+                <div className="local-backup-row" key={snapshot.id}>
+                  <span className="local-backup-node" aria-hidden="true" />
+                  <div className="local-backup-row-main">
+                    <div>
+                      <strong>{snapshot.label}</strong>
+                      {snapshot.automatic && <em>应急</em>}
+                    </div>
+                    <span>{formatDate(new Date(snapshot.createdAt).toISOString())}</span>
+                    <small>
+                      {snapshot.fileCount.toLocaleString("zh-CN")} 个文件 · {formatBytes(snapshot.totalBytes)}
+                    </small>
+                  </div>
+                  <div className="local-backup-row-actions">
+                    <button
+                      disabled={busy}
+                      onClick={() => {
+                        setDeleteCandidate(undefined);
+                        setRestoreCandidate(snapshot);
+                      }}
+                    >
+                      <ArchiveRestore size={16} />
+                      回退
+                    </button>
+                    <button
+                      aria-label={`删除版本 ${snapshot.label}`}
+                      className="icon-button danger-ghost local-backup-delete-trigger"
+                      disabled={busy}
+                      onClick={() => {
+                        setRestoreCandidate(undefined);
+                        setDeleteCandidate(snapshot);
+                      }}
+                      title="删除此版本"
+                    >
+                      <Trash2 size={16} />
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </section>
+      </div>
+
+      {restoreCandidate && (
+        <div className="local-backup-confirm-overlay">
+          <section
+            aria-label="确认回退本地版本"
+            aria-modal="true"
+            className="local-backup-confirm"
+            role="alertdialog"
+          >
+            <div className="local-backup-confirm-heading">
+              <ArchiveRestore size={21} />
+              <div>
+                <span>本地回退</span>
+                <strong>回退到“{restoreCandidate.label}”</strong>
+              </div>
+            </div>
+            <p>当前资料库会先保存为应急版本，目标版本校验通过后才会替换当前目录。</p>
+            <div className="local-backup-confirm-actions">
+              <button disabled={busy} onClick={() => setRestoreCandidate(undefined)}>
+                <X size={16} />
+                取消
+              </button>
+              <button
+                className="local-backup-restore"
+                disabled={busy}
+                onClick={() => void confirmRestore()}
+              >
+                <ArchiveRestore size={16} />
+                {busy ? "正在回退" : "确认回退"}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {deleteCandidate && (
+        <div className="local-backup-confirm-overlay">
+          <section
+            aria-label="确认删除本地版本"
+            aria-modal="true"
+            className="local-backup-confirm local-backup-delete-confirm"
+            role="alertdialog"
+          >
+            <div className="local-backup-confirm-heading">
+              <Trash2 size={21} />
+              <div>
+                <span>永久删除</span>
+                <strong>删除“{deleteCandidate.label}”</strong>
+              </div>
+            </div>
+            <p>只会删除这个备份版本，不会修改当前资料库。删除后无法恢复。</p>
+            <div className="local-backup-confirm-actions">
+              <button disabled={busy} onClick={() => setDeleteCandidate(undefined)}>
+                <X size={16} />
+                取消
+              </button>
+              <button
+                className="local-backup-delete"
+                disabled={busy}
+                onClick={() => void confirmDelete()}
+              >
+                <Trash2 size={16} />
+                {busy ? "正在删除" : "确认删除"}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+    </>
+  );
+}
+
+function NavigationLinksDialog({
+  entries,
+  fallbackLanguage,
+  language,
+  navigationLinks,
+  open,
+  templates,
+  onClose,
+  onSave,
+  onStatus,
+}: {
+  entries: KnowledgeEntry[];
+  fallbackLanguage: LanguageCode;
+  language: LanguageCode;
+  navigationLinks: NavigationLinksFile;
+  open: boolean;
+  templates: KnowledgeTemplate[];
+  onClose: () => void;
+  onSave: (navigationLinks: NavigationLinksFile) => Promise<unknown>;
+  onStatus: (status: Status) => void;
+}) {
+  const [draft, setDraft] = useState<NavigationLinksFile>(() => emptyNavigationLinks());
+  const [selectedRuleId, setSelectedRuleId] = useState("");
+  const [targetQuery, setTargetQuery] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    const next = normalizeNavigationLinks(
+      JSON.parse(JSON.stringify(navigationLinks)),
+    );
+    setDraft(next);
+    setSelectedRuleId((current) =>
+      next.rules.some((rule) => rule.id === current)
+        ? current
+        : next.rules[0]?.id ?? "",
+    );
+  }, [navigationLinks, open]);
+
+  useEffect(() => setTargetQuery(""), [selectedRuleId]);
+
+  const issues = useMemo(
+    () => navigationLinkIssues(draft, entries),
+    [draft, entries],
+  );
+  const issuesByRule = useMemo(() => {
+    const result = new Map<string, typeof issues>();
+    for (const issue of issues) {
+      const current = result.get(issue.ruleId) ?? [];
+      current.push(issue);
+      result.set(issue.ruleId, current);
+    }
+    return result;
+  }, [issues]);
+  const selectedRule = draft.rules.find((rule) => rule.id === selectedRuleId);
+  const targetTemplate = templates.find(
+    (template) => template.id === selectedRule?.targetTemplateId,
+  );
+  const targetEntries = entries.filter(
+    (entry) => entry.templateId === selectedRule?.targetTemplateId,
+  );
+  const visibleTargetEntries = targetEntries.filter((entry) => {
+    if (entry.id === selectedRule?.targetEntryId) return true;
+    const query = targetQuery.trim().toLocaleLowerCase();
+    if (!query) return true;
+    if (entry.id.toLocaleLowerCase().includes(query)) return true;
+    if (!targetTemplate) return false;
+    const localizedTemplate = localizeTemplate(
+      targetTemplate,
+      language,
+      fallbackLanguage,
+    );
+    const localizedEntry = localizeEntry(
+      entry,
+      language,
+      fallbackLanguage,
+      targetTemplate,
+    );
+    return entryTitle(localizedTemplate, localizedEntry)
+      .toLocaleLowerCase()
+      .includes(query);
+  });
+
+  if (!open) return null;
+
+  function updateRule(patch: Partial<NavigationLinkRule>) {
+    if (!selectedRule) return;
+    setDraft((current) => ({
+      ...current,
+      rules: current.rules.map((rule) =>
+        rule.id === selectedRule.id ? { ...rule, ...patch } : rule,
+      ),
+    }));
+  }
+
+  function addRule() {
+    const targetTemplate = templates.find((template) =>
+      entries.some((entry) => entry.templateId === template.id),
+    );
+    const targetEntry = entries.find(
+      (entry) => entry.templateId === targetTemplate?.id,
+    );
+    if (!targetTemplate || !targetEntry) return;
+    const localizedTemplate = localizeTemplate(
+      targetTemplate,
+      language,
+      fallbackLanguage,
+    );
+    const localizedEntry = localizeEntry(
+      targetEntry,
+      language,
+      fallbackLanguage,
+      targetTemplate,
+    );
+    const rule: NavigationLinkRule = {
+      id: makeId("link"),
+      targetTemplateId: targetTemplate.id,
+      targetEntryId: targetEntry.id,
+      aliases: { [language]: [entryTitle(localizedTemplate, localizedEntry)] },
+      sourceTemplateIds: [],
+      enabled: true,
+    };
+    setDraft((current) => ({ ...current, rules: [...current.rules, rule] }));
+    setSelectedRuleId(rule.id);
+  }
+
+  function deleteSelectedRule() {
+    if (!selectedRule) return;
+    const remaining = draft.rules.filter((rule) => rule.id !== selectedRule.id);
+    setDraft((current) => ({ ...current, rules: remaining }));
+    setSelectedRuleId(remaining[0]?.id ?? "");
+  }
+
+  async function saveDraft() {
+    setBusy(true);
+    try {
+      await onSave(draft);
+      onClose();
+    } catch (error) {
+      onStatus({ tone: "warn", text: String(error) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function importDraft() {
+    setBusy(true);
+    try {
+      const selected = await chooseNavigationLinksFile();
+      if (!selected) return;
+      const next = parseNavigationLinksFile(selected.text);
+      if (
+        draft.rules.length > 0 &&
+        !window.confirm("导入会替换当前编辑中的链接表，是否继续？")
+      ) {
+        return;
+      }
+      setDraft(next);
+      setSelectedRuleId(next.rules[0]?.id ?? "");
+      onStatus({
+        tone: "ok",
+        text: `已从 ${selected.fileName} 导入 ${next.rules.length} 条规则，保存后生效。`,
+      });
+    } catch (error) {
+      onStatus({ tone: "warn", text: String(error) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function exportDraft() {
+    setBusy(true);
+    try {
+      const fileName = "navigation-links.json";
+      const path = await chooseExportFile(fileName, "导出导航链接表", "json");
+      if (!path) return;
+      const content = serializeNavigationLinksFile(draft);
+      await saveExportFile(
+        path,
+        fileName,
+        new TextEncoder().encode(content),
+        "application/json;charset=utf-8",
+      );
+      onStatus({ tone: "ok", text: `链接表已导出到 ${path}` });
+    } catch (error) {
+      onStatus({ tone: "warn", text: String(error) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div
+      className="navigation-links-overlay"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget && !busy) onClose();
+      }}
+    >
+      <section aria-label="导航链接管理" className="navigation-links-dialog" role="dialog">
+        <header className="navigation-links-header">
+          <div>
+            <span>资料库导航</span>
+            <strong>链接规则</strong>
+          </div>
+          <div className="button-row">
+            <button disabled={busy} onClick={() => void importDraft()}>
+              <Upload size={16} />
+              导入
+            </button>
+            <button disabled={busy} onClick={() => void exportDraft()}>
+              <Download size={16} />
+              导出
+            </button>
+            <button disabled={!entries.length || busy} onClick={addRule}>
+              <Plus size={16} />
+              新增规则
+            </button>
+            <button className="icon-button neutral" disabled={busy} onClick={onClose} title="关闭">
+              <X size={18} />
+            </button>
+          </div>
+        </header>
+        <div className="navigation-links-body">
+          <aside className="navigation-links-list">
+            {draft.rules.map((rule) => {
+              const aliases = rule.aliases[language]?.length
+                ? rule.aliases[language]
+                : rule.aliases[fallbackLanguage] ?? [];
+              const ruleIssues = issuesByRule.get(rule.id) ?? [];
+              return (
+                <button
+                  className={selectedRuleId === rule.id ? "active" : ""}
+                  key={rule.id}
+                  onClick={() => setSelectedRuleId(rule.id)}
+                >
+                  <span>
+                    <strong>{aliases.join("、") || "未填写别名"}</strong>
+                    <small>{rule.targetEntryId}</small>
+                  </span>
+                  <em className={ruleIssues.length ? "warn" : rule.enabled ? "ok" : "off"}>
+                    {ruleIssues.length ? ruleIssues.length : rule.enabled ? "启用" : "停用"}
+                  </em>
+                </button>
+              );
+            })}
+            {!draft.rules.length && (
+              <div className="navigation-links-empty">还没有链接规则。</div>
+            )}
+          </aside>
+          <main className="navigation-links-editor">
+            {selectedRule ? (
+              <>
+                <div className="navigation-links-fields">
+                  <label className="wide">
+                    <span>{languageName(language)}别名</span>
+                    <textarea
+                      placeholder="多个别名使用逗号或换行分隔"
+                      value={(selectedRule.aliases[language] ?? []).join("，")}
+                      onChange={(event) =>
+                        updateRule({
+                          aliases: {
+                            ...selectedRule.aliases,
+                            [language]: event.target.value
+                              .split(/[，,\n]/)
+                              .map((value) => value.trim())
+                              .filter(Boolean),
+                          },
+                        })
+                      }
+                    />
+                  </label>
+                  <label>
+                    <span>目标知识类型</span>
+                    <select
+                      value={selectedRule.targetTemplateId}
+                      onChange={(event) => {
+                        const templateId = event.target.value;
+                        setTargetQuery("");
+                        updateRule({
+                          targetTemplateId: templateId,
+                          targetEntryId:
+                            entries.find((entry) => entry.templateId === templateId)?.id ?? "",
+                        });
+                      }}
+                    >
+                      {templates
+                        .filter((template) =>
+                          entries.some((entry) => entry.templateId === template.id),
+                        )
+                        .map((template) => (
+                        <option key={template.id} value={template.id}>
+                          {localizeTemplate(template, language, fallbackLanguage).name}
+                        </option>
+                        ))}
+                    </select>
+                  </label>
+                  <label className="navigation-target-picker">
+                    <span>目标条目</span>
+                    <input
+                      aria-label="搜索目标条目"
+                      placeholder="搜索名称或 ID"
+                      value={targetQuery}
+                      onChange={(event) => setTargetQuery(event.target.value)}
+                    />
+                    <select
+                      aria-label="目标条目"
+                      value={selectedRule.targetEntryId}
+                      onChange={(event) => updateRule({ targetEntryId: event.target.value })}
+                    >
+                      {visibleTargetEntries.map((entry) => {
+                        const localizedTemplate = targetTemplate
+                          ? localizeTemplate(targetTemplate, language, fallbackLanguage)
+                          : undefined;
+                        const localizedEntry = targetTemplate
+                          ? localizeEntry(
+                              entry,
+                              language,
+                              fallbackLanguage,
+                              targetTemplate,
+                            )
+                          : entry;
+                        return (
+                          <option key={entry.id} value={entry.id}>
+                            {localizedTemplate
+                              ? entryTitle(localizedTemplate, localizedEntry)
+                              : entry.title} ({entry.id})
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </label>
+                  <label>
+                    <span>生效范围</span>
+                    <select
+                      value={selectedRule.sourceTemplateIds.length ? "specific" : "all"}
+                      onChange={(event) =>
+                        updateRule({
+                          sourceTemplateIds:
+                            event.target.value === "all" ? [] : [templates[0]?.id ?? ""].filter(Boolean),
+                        })
+                      }
+                    >
+                      <option value="all">所有知识类型</option>
+                      <option value="specific">指定知识类型</option>
+                    </select>
+                  </label>
+                  <label className="navigation-links-enabled">
+                    <input
+                      checked={selectedRule.enabled}
+                      onChange={(event) => updateRule({ enabled: event.target.checked })}
+                      type="checkbox"
+                    />
+                    <span>启用规则</span>
+                  </label>
+                </div>
+                {selectedRule.sourceTemplateIds.length > 0 && (
+                  <div className="navigation-links-scope">
+                    {templates.map((template) => (
+                      <label key={template.id}>
+                        <input
+                          checked={selectedRule.sourceTemplateIds.includes(template.id)}
+                          onChange={(event) =>
+                            updateRule({
+                              sourceTemplateIds: event.target.checked
+                                ? [...selectedRule.sourceTemplateIds, template.id]
+                                : selectedRule.sourceTemplateIds.filter((id) => id !== template.id),
+                            })
+                          }
+                          type="checkbox"
+                        />
+                        <span>{localizeTemplate(template, language, fallbackLanguage).name}</span>
+                      </label>
+                    ))}
+                  </div>
+                )}
+                {(issuesByRule.get(selectedRule.id) ?? []).map((issue) => (
+                  <div className="navigation-link-issue" key={`${issue.tone}-${issue.message}`}>
+                    <AlertCircle size={15} />
+                    {issue.message}
+                  </div>
+                ))}
+                <div className="navigation-links-editor-actions">
+                  <button className="danger-ghost" disabled={busy} onClick={deleteSelectedRule}>
+                    <Trash2 size={16} />
+                    删除规则
+                  </button>
+                </div>
+              </>
+            ) : (
+              <div className="navigation-links-empty">选择或新增一条链接规则。</div>
+            )}
+          </main>
+        </div>
+        <footer className="navigation-links-footer">
+          <span>{draft.rules.length} 条规则 · {issues.length} 个问题</span>
+          <button className="source-update-primary" disabled={busy} onClick={() => void saveDraft()}>
+            <Save size={16} />
+            保存链接表
+          </button>
+        </footer>
+      </section>
+    </div>
+  );
+}
+
+function AiProposalDialog({
+  entries,
+  navigationLinks,
+  open,
+  review,
+  templates,
+  onApplyAll,
+  onClear,
+  onClose,
+  onImport,
+  onResolve,
+  onStatus,
+}: {
+  entries: KnowledgeEntry[];
+  navigationLinks: NavigationLinksFile;
+  open: boolean;
+  review?: AiProposalReview;
+  templates: KnowledgeTemplate[];
+  onApplyAll: () => Promise<unknown>;
+  onClear: () => void;
+  onClose: () => void;
+  onImport: () => Promise<unknown>;
+  onResolve: (itemId: string, action: "apply" | "ignore") => Promise<unknown>;
+  onStatus: (status: Status) => void;
+}) {
+  const [filter, setFilter] = useState<AiProposalFilter>("all");
+  const [selectedId, setSelectedId] = useState("");
+  const [busy, setBusy] = useState(false);
+  const rows = useMemo(
+    () =>
+      (review?.items ?? []).filter(
+        (item) => filter === "all" || item.kind === filter,
+      ),
+    [filter, review],
+  );
+  const selected = rows.find((item) => item.id === selectedId) ?? rows[0];
+  const pending = review?.items.filter((item) => item.status === "pending").length ?? 0;
+  const applied = review?.items.filter((item) => item.status === "applied").length ?? 0;
+  const ignored = review?.items.filter((item) => item.status === "ignored").length ?? 0;
+  const conflict = selected
+    ? aiProposalItemConflict(selected, templates, entries, navigationLinks)
+    : undefined;
+
+  useEffect(() => {
+    if (!open) return;
+    if (!rows.some((item) => item.id === selectedId)) {
+      setSelectedId(rows[0]?.id ?? "");
+    }
+  }, [open, rows, selectedId]);
+
+  if (!open) return null;
+
+  async function runAction(action: () => Promise<unknown>) {
+    setBusy(true);
+    try {
+      await action();
+    } catch (error) {
+      onStatus({ tone: "warn", text: String(error) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const filters: Array<{ id: AiProposalFilter; label: string }> = [
+    { id: "all", label: "全部" },
+    { id: "template", label: "知识类型" },
+    { id: "entry", label: "条目" },
+    { id: "navigation", label: "导航" },
+  ];
+
+  return (
+    <div className="source-update-overlay ai-proposal-overlay">
+      <section className="source-update-dialog ai-proposal-dialog" aria-label="AI 提案审核">
+        <header className="source-update-header">
+          <div>
+            <span>人工维护</span>
+            <strong>AI 提案审核</strong>
+          </div>
+          <div className="button-row">
+            <button
+              disabled={busy}
+              onClick={() => {
+                if (review && pending > 0 && !window.confirm("导入新文件会替换当前未完成的审核记录，是否继续？")) return;
+                void runAction(onImport);
+              }}
+            >
+              <Upload size={16} />
+              导入 JSON
+            </button>
+            {review && (
+              <button
+                className="danger-ghost"
+                disabled={busy}
+                onClick={() => {
+                  if (pending > 0 && !window.confirm("清除后未处理项目将不再显示，是否继续？")) return;
+                  onClear();
+                }}
+              >
+                <Trash2 size={16} />
+                清除
+              </button>
+            )}
+            <button className="icon-button neutral" onClick={onClose} title="关闭">
+              <X size={18} />
+            </button>
+          </div>
+        </header>
+
+        <div className="source-update-filters ai-proposal-filters">
+          {filters.map((item) => (
+            <button
+              className={filter === item.id ? "active" : ""}
+              disabled={!review}
+              key={item.id}
+              onClick={() => setFilter(item.id)}
+            >
+              {item.label}
+            </button>
+          ))}
+          {review && pending > 0 && (
+            <div className="source-update-batch-actions">
+              <button
+                className="source-update-primary"
+                disabled={busy}
+                onClick={() => {
+                  if (!window.confirm(`确认应用全部 ${pending} 个待处理项目？桌面版会先自动创建本地备份。`)) return;
+                  void runAction(onApplyAll);
+                }}
+              >
+                <Check size={16} />
+                应用全部待处理
+              </button>
+            </div>
+          )}
+        </div>
+
+        {!review ? (
+          <div className="ai-proposal-welcome">
+            <Sparkles size={28} />
+            <strong>还没有导入 AI 提案</strong>
+            <button className="source-update-primary" disabled={busy} onClick={() => void runAction(onImport)}>
+              <Upload size={16} />
+              选择 proposal.json
+            </button>
+          </div>
+        ) : (
+          <div className="source-update-body">
+            <aside className="source-update-list">
+              <div className="ai-proposal-package-meta">
+                <strong>{review.sourceName}</strong>
+                <span>{review.proposalType}</span>
+              </div>
+              {rows.map((item) => (
+                <button
+                  className={selected?.id === item.id ? "active" : ""}
+                  key={item.id}
+                  onClick={() => setSelectedId(item.id)}
+                >
+                  <span className={`source-update-list-icon ${item.status}`}>
+                    {item.status === "applied" ? (
+                      <Check size={17} />
+                    ) : item.status === "ignored" ? (
+                      <CircleSlash2 size={17} />
+                    ) : item.kind === "template" ? (
+                      <LayoutTemplate size={17} />
+                    ) : item.kind === "navigation" ? (
+                      <Link2 size={17} />
+                    ) : (
+                      <FileText size={17} />
+                    )}
+                  </span>
+                  <span>
+                    <strong>{item.title}</strong>
+                    <small>{aiProposalKindLabel(item.kind)} · {aiProposalActionLabel(item.action)}</small>
+                  </span>
+                  <em>{aiProposalStatusLabel(item.status)}</em>
+                </button>
+              ))}
+              {!rows.length && <div className="source-update-empty">当前筛选没有项目。</div>}
+            </aside>
+
+            <main className="source-update-detail">
+              {selected ? (
+                <>
+                  <div className="source-update-title-row">
+                    <div>
+                      <span>{aiProposalKindLabel(selected.kind)} · {aiProposalActionLabel(selected.action)}</span>
+                      <h2>{selected.title}</h2>
+                    </div>
+                    <span className={`source-update-state ${selected.status}`}>
+                      {aiProposalStatusLabel(selected.status)}
+                    </span>
+                  </div>
+
+                  <div className="source-update-metrics ai-proposal-metrics">
+                    <div><span>待处理</span><strong>{pending}</strong></div>
+                    <div><span>已应用</span><strong>{applied}</strong></div>
+                    <div><span>已忽略</span><strong>{ignored}</strong></div>
+                  </div>
+
+                  <dl className="source-update-facts compact">
+                    <div><dt>目标</dt><dd>{selected.targetId}</dd></div>
+                    <div><dt>提案时间</dt><dd>{formatDate(review.createdAt)}</dd></div>
+                    <div><dt>导入时间</dt><dd>{formatDate(review.importedAt)}</dd></div>
+                  </dl>
+
+                  {conflict && selected.status === "pending" && (
+                    <div className="ai-proposal-conflict">
+                      <AlertCircle size={18} />
+                      <span>{conflict} 请重新导入基于当前资料生成的提案。</span>
+                    </div>
+                  )}
+
+                  <JsonLineDiff
+                    current={aiProposalCurrentValue(selected)}
+                    proposed={aiProposalProposedValue(selected)}
+                  />
+
+                  {selected.status === "pending" && (
+                    <div className="source-update-actions sticky">
+                      <button disabled={busy} onClick={() => void runAction(() => onResolve(selected.id, "ignore"))}>
+                        <CircleSlash2 size={16} />
+                        忽略
+                      </button>
+                      <button
+                        className="source-update-primary"
+                        disabled={busy || Boolean(conflict)}
+                        onClick={() => void runAction(() => onResolve(selected.id, "apply"))}
+                      >
+                        <Check size={16} />
+                        应用到本地
+                      </button>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="source-update-empty">选择一个项目查看详情。</div>
+              )}
+            </main>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function JsonLineDiff({
+  current,
+  currentLabel = "当前内容",
+  proposed,
+  proposedLabel = "提案内容",
+}: {
+  current: unknown;
+  currentLabel?: string;
+  proposed: unknown;
+  proposedLabel?: string;
+}) {
+  const diff = useMemo(
+    () => buildJsonSplitDiff(current, proposed),
+    [current, proposed],
+  );
+  return (
+    <section
+      className="ai-proposal-line-diff"
+      aria-label={`${currentLabel}与${proposedLabel}逐行对比`}
+    >
+      <header className="ai-proposal-diff-toolbar">
+        <div>
+          <GitCompareArrows size={17} />
+          <strong>逐行差异</strong>
+        </div>
+        <div className="ai-proposal-diff-stats" aria-label="差异统计">
+          <span className="modified">修改 {diff.modified}</span>
+          <span className="added">新增 {diff.added}</span>
+          <span className="removed">删除 {diff.removed}</span>
+        </div>
+      </header>
+      <div className="ai-proposal-diff-scroll">
+        <div className="ai-proposal-diff-table" role="table">
+          <div className="ai-proposal-diff-head" role="row">
+            <div role="columnheader">{currentLabel}</div>
+            <div role="columnheader">{proposedLabel}</div>
+          </div>
+          {diff.rows.map((row, index) => (
+            <div className="ai-proposal-diff-row" key={index} role="row">
+              <AiProposalDiffCell cell={row.left} side="left" />
+              <AiProposalDiffCell cell={row.right} side="right" />
+            </div>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function AiProposalDiffCell({
+  cell,
+  side,
+}: {
+  cell?: SplitDiffCell;
+  side: "left" | "right";
+}) {
+  const marker = !cell || cell.tone === "context" ? "" : side === "left" ? "-" : "+";
+  return (
+    <div
+      className={`ai-proposal-diff-cell ${side} ${cell?.tone ?? "empty"}`}
+      role="cell"
+    >
+      <span className="ai-proposal-diff-marker" aria-hidden="true">{marker}</span>
+      <span className="ai-proposal-diff-line-number">{cell?.lineNumber ?? ""}</span>
+      <code>{cell?.text || " "}</code>
+    </div>
+  );
+}
+
+function aiProposalKindLabel(kind: AiProposalItemKind) {
+  return kind === "template" ? "知识类型" : kind === "entry" ? "条目" : "导航链接";
+}
+
+function aiProposalActionLabel(action: AiProposalReviewItem["action"]) {
+  return action === "create" ? "新增" : action === "update" ? "更新" : "替换";
+}
+
+function aiProposalStatusLabel(status: AiProposalReviewItem["status"]) {
+  return status === "applied" ? "已应用" : status === "ignored" ? "已忽略" : "待审核";
+}
+
+function SourceUpdateDialog({
+  config,
+  fallbackLanguage,
+  language,
+  libraryDir,
+  loading,
+  open,
+  runs,
+  templates,
+  onAcceptBaseline,
+  onClose,
+  onRefresh,
+  onResolve,
+  onResolveAll,
+  onSaveConfig,
+  onSaveRun,
+  onStatus,
+}: {
+  config: SourceUpdateConfig;
+  fallbackLanguage: LanguageCode;
+  language: LanguageCode;
+  libraryDir: string;
+  loading: boolean;
+  open: boolean;
+  runs: SourceUpdateRun[];
+  templates: KnowledgeTemplate[];
+  onAcceptBaseline: (runId: string) => Promise<unknown>;
+  onClose: () => void;
+  onRefresh: () => Promise<unknown>;
+  onResolve: (
+    runId: string,
+    proposalId: string,
+    action: "apply" | "ignore",
+    entry?: KnowledgeEntry,
+  ) => Promise<unknown>;
+  onResolveAll: (
+    runId: string,
+    action: "apply-ready" | "abandon" | "ignore-all",
+  ) => Promise<unknown>;
+  onSaveConfig: (config: SourceUpdateConfig) => Promise<unknown>;
+  onSaveRun: (run: SourceUpdateRun) => Promise<unknown>;
+  onStatus: (status: Status) => void;
+}) {
+  const [filter, setFilter] = useState<SourceUpdateFilter>("all");
+  const [selectedKey, setSelectedKey] = useState("");
+  const [draftEntry, setDraftEntry] = useState<KnowledgeEntry>();
+  const [scopeOpen, setScopeOpen] = useState(false);
+  const [targetPaths, setTargetPaths] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+
+  const pendingBaselines = useMemo(
+    () => runs.filter((run) => run.status === "baseline-pending"),
+    [runs],
+  );
+  const proposalRows = useMemo(
+    () =>
+      runs.flatMap((run) => {
+        if (run.status === "superseded" || run.status === "abandoned") return [];
+        return run.proposals
+          .filter((proposal) => filter === "all" || proposal.kind === filter)
+          .map((proposal) => ({ run, proposal }));
+      }),
+    [filter, runs],
+  );
+  const availableKeys = useMemo(
+    () => [
+      ...pendingBaselines.map((run) => `baseline:${run.id}`),
+      ...proposalRows.map(({ run, proposal }) => `${run.id}:${proposal.id}`),
+    ],
+    [pendingBaselines, proposalRows],
+  );
+  const activeRun = useMemo(
+    () =>
+      runs.find(
+        (run) =>
+          run.status === "reviewing" &&
+          run.proposals.some((proposal) => proposal.status === "pending"),
+      ),
+    [runs],
+  );
+  const readyPending = useMemo(
+    () =>
+      activeRun?.proposals.filter(
+        (proposal) =>
+          proposal.status === "pending" &&
+          proposal.aiStatus === "ready" &&
+          (["removed", "moved"].includes(proposal.changeType) || proposal.proposedEntry),
+      ) ?? [],
+    [activeRun],
+  );
+  const unreadyPendingCount = useMemo(() => {
+    if (!activeRun) return 0;
+    const readyIds = new Set(readyPending.map((proposal) => proposal.id));
+    return activeRun.proposals.filter(
+      (proposal) => proposal.status === "pending" && !readyIds.has(proposal.id),
+    ).length;
+  }, [activeRun, readyPending]);
+  const readyRemovalCount = readyPending.filter(
+    (proposal) => proposal.changeType === "removed",
+  ).length;
+
+  useEffect(() => {
+    if (!open) return;
+    if (!availableKeys.includes(selectedKey)) {
+      setSelectedKey(availableKeys[0] ?? "");
+    }
+  }, [availableKeys, open, selectedKey]);
+
+  const baselineRun = selectedKey.startsWith("baseline:")
+    ? runs.find((run) => `baseline:${run.id}` === selectedKey)
+    : undefined;
+  const selectedRow = proposalRows.find(
+    ({ run, proposal }) => `${run.id}:${proposal.id}` === selectedKey,
+  );
+  const selectedProposal = selectedRow?.proposal;
+
+  useEffect(() => {
+    setDraftEntry(
+      selectedProposal?.proposedEntry
+        ? cloneEntry(selectedProposal.proposedEntry)
+        : undefined,
+    );
+  }, [selectedProposal]);
+
+  useEffect(() => {
+    if (!open) return;
+    const saved = new Map(config.targets.map((target) => [target.templateId, target.path]));
+    const useDefaults = !config.updatedAt;
+    setTargetPaths(
+      Object.fromEntries(
+        templates.map((template) => [
+          template.id,
+          saved.get(template.id) ?? (useDefaults ? defaultSourceTargetPath(template.id) : ""),
+        ]),
+      ),
+    );
+  }, [config, open, templates]);
+
+  if (!open) return null;
+
+  const template = draftEntry
+    ? templates.find((item) => item.id === draftEntry.templateId)
+    : undefined;
+  const localizedTemplate = template
+    ? localizeTemplate(template, language, fallbackLanguage)
+    : undefined;
+  const editableFields = (localizedTemplate?.fields ?? []).filter(
+    (field) =>
+      !isGroupField(field) &&
+      field.type !== "richImage" &&
+      field.type !== "image" &&
+      field.type !== "frameSequence",
+  );
+
+  async function runAction(action: () => Promise<unknown>) {
+    setBusy(true);
+    try {
+      await action();
+    } catch (error) {
+      onStatus({ tone: "warn", text: String(error) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function updateDraftValue(fieldId: string, value: unknown) {
+    setDraftEntry((current) =>
+      current
+        ? { ...current, values: { ...current.values, [fieldId]: value } }
+        : current,
+    );
+  }
+
+  async function saveDraft() {
+    if (!selectedRow || !draftEntry) return;
+    const nextRun = {
+      ...selectedRow.run,
+      proposals: selectedRow.run.proposals.map((proposal) =>
+        proposal.id === selectedRow.proposal.id
+          ? {
+              ...proposal,
+              aiStatus: "ready" as const,
+              proposedEntry: draftEntry,
+            }
+          : proposal,
+      ),
+    };
+    await onSaveRun(nextRun);
+  }
+
+  async function saveScope() {
+    await onSaveConfig({
+      schemaVersion: 1,
+      targets: templates.map((template) => ({
+        templateId: template.id,
+        path: targetPaths[template.id]?.trim() ?? "",
+      })),
+    });
+    setScopeOpen(false);
+  }
+
+  const filterItems: Array<{ id: SourceUpdateFilter; label: string }> = [
+    { id: "all", label: "全部" },
+    { id: "apc-function", label: "代码块" },
+    { id: "apc-nested-variable", label: "嵌套变量" },
+    { id: "tile", label: "瓦片" },
+    { id: "shared-code", label: "共享代码" },
+    { id: "shared-localization", label: "本地化" },
+  ];
+
+  return (
+    <div className="source-update-overlay">
+      <section className="source-update-dialog">
+        <header className="source-update-header">
+          <div>
+            <span>本地维护</span>
+            <strong>源更新审核</strong>
+          </div>
+          <div className="button-row">
+            <button
+              className={scopeOpen ? "active" : ""}
+              disabled={busy}
+              onClick={() => setScopeOpen((current) => !current)}
+            >
+              <FolderCog size={16} />
+              扫描范围
+            </button>
+            <button disabled={loading || busy} onClick={() => void runAction(onRefresh)}>
+              <RefreshCw size={16} />
+              刷新
+            </button>
+            <button className="icon-button neutral" onClick={onClose} title="关闭">
+              <X size={18} />
+            </button>
+          </div>
+        </header>
+
+        <div className={`source-update-filters ${scopeOpen ? "scope-active" : ""}`}>
+          {filterItems.map((item) => (
+            <button
+              className={filter === item.id ? "active" : ""}
+              disabled={scopeOpen}
+              key={item.id}
+              onClick={() => setFilter(item.id)}
+            >
+              {item.label}
+            </button>
+          ))}
+          {!scopeOpen && activeRun && (
+            <div className="source-update-batch-actions">
+              <button
+                className="source-update-primary"
+                disabled={busy || readyPending.length === 0}
+                onClick={() => {
+                  const remainingNote = unreadyPendingCount
+                    ? `另有 ${unreadyPendingCount} 个未就绪项目会保留待审核。`
+                    : "";
+                  const removalNote = readyRemovalCount
+                    ? `其中 ${readyRemovalCount} 个项目会删除 Wiki 条目。`
+                    : "";
+                  if (
+                    !window.confirm(
+                      `确认应用全部 ${readyPending.length} 个已就绪更新？桌面版会先自动创建本地备份。${removalNote}${remainingNote}`,
+                    )
+                  ) return;
+                  void runAction(() => onResolveAll(activeRun.id, "apply-ready"));
+                }}
+              >
+                <Check size={16} />
+                应用全部可用更新
+              </button>
+              <button
+                className="danger-ghost"
+                disabled={busy}
+                onClick={() => {
+                  if (!window.confirm("确认放弃本批全部记录？下次扫描仍会重新生成这些变化。")) return;
+                  void runAction(() => onResolveAll(activeRun.id, "abandon"));
+                }}
+              >
+                <Trash2 size={16} />
+                放弃所有记录
+              </button>
+              <button
+                disabled={busy}
+                onClick={() => {
+                  if (!window.confirm("确认忽略本批全部记录并推进基线？下次扫描不会再次出现这些变化。")) return;
+                  void runAction(() => onResolveAll(activeRun.id, "ignore-all"));
+                }}
+              >
+                <CircleSlash2 size={16} />
+                忽略所有记录
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className="source-update-body">
+          {scopeOpen ? (
+            <section className="source-update-scope">
+              <header>
+                <div>
+                  <span>知识类型</span>
+                  <strong>目标路径</strong>
+                </div>
+                <button
+                  disabled={busy}
+                  onClick={() =>
+                    setTargetPaths(
+                      Object.fromEntries(
+                        templates.map((template) => [
+                          template.id,
+                          defaultSourceTargetPath(template.id),
+                        ]),
+                      ),
+                    )
+                  }
+                >
+                  <RotateCcw size={16} />
+                  恢复默认
+                </button>
+              </header>
+              <div className="source-update-targets">
+                {templates.map((template) => {
+                  const localized = localizeTemplate(template, language, fallbackLanguage);
+                  return (
+                    <label key={template.id}>
+                      <span>
+                        <TemplateIcon src="" template={template} />
+                        <span>
+                          <strong>{localized.name}</strong>
+                          <small>{template.id}</small>
+                        </span>
+                      </span>
+                      <input
+                        value={targetPaths[template.id] ?? ""}
+                        placeholder="Assets/..."
+                        onChange={(event) =>
+                          setTargetPaths((current) => ({
+                            ...current,
+                            [template.id]: event.target.value,
+                          }))
+                        }
+                      />
+                    </label>
+                  );
+                })}
+              </div>
+              <footer>
+                <button
+                  className="source-update-primary"
+                  disabled={busy}
+                  onClick={() => void runAction(saveScope)}
+                >
+                  <Save size={16} />
+                  保存范围
+                </button>
+              </footer>
+            </section>
+          ) : (
+            <>
+          <aside className="source-update-list">
+            {pendingBaselines.map((run) => (
+              <button
+                className={selectedKey === `baseline:${run.id}` ? "active" : ""}
+                key={run.id}
+                onClick={() => setSelectedKey(`baseline:${run.id}`)}
+              >
+                <span className="source-update-list-icon baseline">
+                  <GitCompareArrows size={17} />
+                </span>
+                <span>
+                  <strong>{run.baselineReason === "scope-changed" ? "扫描范围基线" : "初始源基线"}</strong>
+                  <small>{formatDate(run.createdAt)}</small>
+                </span>
+                <em>待确认</em>
+              </button>
+            ))}
+            {proposalRows.map(({ run, proposal }) => (
+              <button
+                className={
+                  selectedKey === `${run.id}:${proposal.id}` ? "active" : ""
+                }
+                key={`${run.id}:${proposal.id}`}
+                onClick={() => setSelectedKey(`${run.id}:${proposal.id}`)}
+              >
+                <span className={`source-update-list-icon ${proposal.status}`}>
+                  {proposal.status === "applied" ? (
+                    <Check size={17} />
+                  ) : proposal.status === "ignored" ? (
+                    <CircleSlash2 size={17} />
+                  ) : (
+                    <GitCompareArrows size={17} />
+                  )}
+                </span>
+                <span>
+                  <strong>{proposal.title}</strong>
+                  <small>{sourceUpdateKindLabel(proposal.kind)} · {changeTypeLabel(proposal.changeType)}</small>
+                </span>
+                <em>{proposalStatusLabel(proposal)}</em>
+              </button>
+            ))}
+            {!loading && pendingBaselines.length === 0 && proposalRows.length === 0 && (
+              <div className="source-update-empty">没有符合条件的源更新。</div>
+            )}
+          </aside>
+
+          <main className="source-update-detail">
+            {loading && <div className="source-update-empty">正在读取审核队列...</div>}
+            {!loading && baselineRun && (
+              <div className="source-update-baseline">
+                <div className="source-update-title-row">
+                  <div>
+                    <span>{baselineRun.baselineReason === "scope-changed" ? "范围变更" : "首次盘点"}</span>
+                    <h2>{baselineRun.baselineReason === "scope-changed" ? "确认新的扫描范围基线" : "确认 Unity 源基线"}</h2>
+                  </div>
+                  <span className="source-update-state pending">待确认</span>
+                </div>
+                <div className="source-update-metrics">
+                  <div><span>跟踪文件</span><strong>{baselineRun.summary.totalFiles}</strong></div>
+                  <div><span>已映射条目</span><strong>{baselineRun.summary.mappedEntries}</strong></div>
+                  <div><span>未映射文件</span><strong>{baselineRun.summary.unmappedChanges}</strong></div>
+                </div>
+                <dl className="source-update-facts">
+                  <div><dt>Unity 项目</dt><dd>{baselineRun.sourceRoot}</dd></div>
+                  <div><dt>本地资料库</dt><dd>{baselineRun.libraryRoot}</dd></div>
+                  <div><dt>代码块</dt><dd>{baselineRun.summary.byKind["apc-function"] ?? 0} 个文件</dd></div>
+                  <div><dt>嵌套变量</dt><dd>{baselineRun.summary.byKind["apc-nested-variable"] ?? 0} 个文件</dd></div>
+                  <div><dt>瓦片</dt><dd>{baselineRun.summary.byKind.tile ?? 0} 个文件</dd></div>
+                </dl>
+                <div className="source-update-actions">
+                  <button
+                    className="source-update-primary"
+                    disabled={busy}
+                    onClick={() => {
+                      if (!window.confirm("确认把当前 Unity 内容作为后续增量检查的基线？")) return;
+                      void runAction(() => onAcceptBaseline(baselineRun.id));
+                    }}
+                  >
+                    <Check size={16} />
+                    确认基线
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {!loading && selectedRow && selectedProposal && (
+              <>
+                <div className="source-update-title-row">
+                  <div>
+                    <span>{sourceUpdateKindLabel(selectedProposal.kind)} · {changeTypeLabel(selectedProposal.changeType)}</span>
+                    <h2>{selectedProposal.title}</h2>
+                  </div>
+                  <span className={`source-update-state ${selectedProposal.status}`}>
+                    {proposalStatusLabel(selectedProposal)}
+                  </span>
+                </div>
+
+                <div className="source-update-evidence">
+                  <div className="source-update-summary">
+                    <strong>{selectedProposal.summary}</strong>
+                    <span>{selectedProposal.sourcePath}</span>
+                  </div>
+                  <dl className="source-update-facts compact">
+                    {selectedProposal.evidence.map((item) => (
+                      <div key={`${item.label}:${item.value}`}>
+                        <dt>{item.label}</dt>
+                        <dd>{item.value}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                  {selectedProposal.changedFields?.length ? (
+                    <div className="source-update-field-chips">
+                      {selectedProposal.changedFields.map((field) => <span key={field}>{field}</span>)}
+                    </div>
+                  ) : null}
+                </div>
+
+                {selectedProposal.changeType !== "moved" &&
+                  (selectedProposal.currentEntry || draftEntry) && (
+                    <JsonLineDiff
+                      current={selectedProposal.currentEntry}
+                      currentLabel="当前 Wiki 条目"
+                      proposed={
+                        selectedProposal.changeType === "removed"
+                          ? undefined
+                          : draftEntry
+                      }
+                      proposedLabel={
+                        selectedProposal.changeType === "removed"
+                          ? "删除后"
+                          : "待应用方案"
+                      }
+                    />
+                  )}
+
+                {selectedProposal.changeType === "moved" ? (
+                  <div className="source-update-empty proposal-missing">
+                    已确认源 ID、Unity GUID 与内容哈希一致，仅目录发生移动；Wiki 条目内容无需修改。
+                  </div>
+                ) : draftEntry && localizedTemplate ? (
+                  <div className="source-update-editor">
+                    <div className="source-update-editor-heading">
+                      <div>
+                        <span>待应用方案</span>
+                        <strong>{localizedTemplate.name}</strong>
+                      </div>
+                      <span className={`ai-state ${selectedProposal.aiStatus}`}>
+                        {selectedProposal.aiStatus === "ready" ? "AI 方案已就绪" : "等待 AI 补全"}
+                      </span>
+                    </div>
+                    <div className="field-stack">
+                      <label className="field-block">
+                        <span>标题</span>
+                        <input
+                          value={draftEntry.title}
+                          onChange={(event) =>
+                            setDraftEntry((current) =>
+                              current ? { ...current, title: event.target.value } : current,
+                            )
+                          }
+                        />
+                      </label>
+                      <EntryGroupsInput
+                        entry={draftEntry}
+                        fallbackLanguage={fallbackLanguage}
+                        language={language}
+                        onChange={(groupIds) =>
+                          setDraftEntry((current) =>
+                            current ? { ...current, groupIds } : current,
+                          )
+                        }
+                        template={localizedTemplate}
+                      />
+                      {editableFields.map((field) => (
+                        <FieldInput
+                          entryId={draftEntry.id}
+                          fallbackLanguage={fallbackLanguage}
+                          field={field}
+                          key={field.id}
+                          language={language}
+                          libraryDir={libraryDir}
+                          optionSets={localizedTemplate.optionSets}
+                          templateId={draftEntry.templateId}
+                          value={draftEntry.values[field.id]}
+                          onStatus={onStatus}
+                          onChange={(value) => updateDraftValue(field.id, value)}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="source-update-empty proposal-missing">
+                    AI 尚未生成可编辑条目方案。
+                  </div>
+                )}
+
+                {selectedProposal.status === "pending" && (
+                  <div className="source-update-actions sticky">
+                    <button
+                      disabled={busy}
+                      onClick={() => void runAction(() => onResolve(selectedRow.run.id, selectedProposal.id, "ignore"))}
+                    >
+                      <CircleSlash2 size={16} />
+                      忽略
+                    </button>
+                    {draftEntry && (
+                      <button disabled={busy} onClick={() => void runAction(saveDraft)}>
+                        <Save size={16} />
+                        保存草稿
+                      </button>
+                    )}
+                    <button
+                      className={selectedProposal.changeType === "removed" ? "danger-ghost" : "source-update-primary"}
+                      disabled={
+                        busy ||
+                        selectedProposal.aiStatus !== "ready" ||
+                        (!["removed", "moved"].includes(selectedProposal.changeType) && !draftEntry)
+                      }
+                      onClick={() => {
+                        void runAction(() =>
+                          onResolve(
+                            selectedRow.run.id,
+                            selectedProposal.id,
+                            "apply",
+                            draftEntry,
+                          ),
+                        );
+                      }}
+                    >
+                      <Check size={16} />
+                      {selectedProposal.changeType === "removed"
+                        ? "应用删除"
+                        : selectedProposal.changeType === "moved"
+                          ? "接受移动"
+                          : "应用到本地"}
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+
+            {!loading && !baselineRun && !selectedRow && (
+              <div className="source-update-empty">选择一项源更新查看详情。</div>
+            )}
+          </main>
+            </>
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function sourceUpdateKindLabel(kind: SourceUpdateKind) {
+  const labels: Record<SourceUpdateKind, string> = {
+    "apc-function": "代码块",
+    "apc-nested-variable": "嵌套变量",
+    tile: "瓦片",
+    "shared-code": "共享代码",
+    "shared-localization": "本地化",
+  };
+  return labels[kind];
+}
+
+function defaultSourceTargetPath(templateId: string) {
+  if (templateId === "apc-function") return "Assets/SO/APC/Function";
+  if (templateId === "apc-napc-nested-variable") {
+    return "Assets/SO/APC/NestedVariable";
+  }
+  if (templateId === "tile") return "Assets/SO/Tile/CustomTile";
+  return "";
+}
+
+function changeTypeLabel(changeType: SourceUpdateProposal["changeType"]) {
+  if (changeType === "added") return "新增";
+  if (changeType === "removed") return "删除";
+  if (changeType === "moved") return "目录移动";
+  return "修改";
+}
+
+function proposalStatusLabel(proposal: SourceUpdateProposal) {
+  if (proposal.status === "applied") return "已应用";
+  if (proposal.status === "ignored") return "已忽略";
+  return proposal.aiStatus === "ready" ? "待审核" : "待 AI 补全";
+}
+
 function SettingsDialog({
   activeTab,
   currentUser,
+  editorName,
   fallbackLanguage,
   libraryDir,
   libraryMode,
@@ -4828,6 +8229,7 @@ function SettingsDialog({
   onRefreshRemoteUsers,
   onRemoteAuth,
   onRemoteLogout,
+  onSaveEditorName,
   onSelectTab,
   onToggleSidebar,
   onUpdateRemoteUser,
@@ -4839,6 +8241,7 @@ function SettingsDialog({
 }: {
   activeTab: SettingsTab;
   currentUser?: AuthUser;
+  editorName: string;
   fallbackLanguage: LanguageCode;
   libraryDir: string;
   libraryMode: "local" | "remote";
@@ -4855,6 +8258,7 @@ function SettingsDialog({
     password: string,
   ) => Promise<void>;
   onRemoteLogout: () => void;
+  onSaveEditorName: (value: string) => Promise<void>;
   onSelectTab: (tab: SettingsTab) => void;
   onToggleSidebar: () => void;
   onUpdateRemoteUser: (
@@ -4868,15 +8272,18 @@ function SettingsDialog({
   syncText: string;
 }) {
   const [serverDraft, setServerDraft] = useState(serverUrl || "http://127.0.0.1:8080");
+  const [editorNameDraft, setEditorNameDraft] = useState(editorName);
   const [usernameDraft, setUsernameDraft] = useState("");
   const [passwordDraft, setPasswordDraft] = useState("");
   const [remoteBusy, setRemoteBusy] = useState(false);
+  const [editorNameBusy, setEditorNameBusy] = useState(false);
 
   useEffect(() => {
     if (open) {
       setServerDraft(serverUrl || "http://127.0.0.1:8080");
+      setEditorNameDraft(editorName);
     }
-  }, [open, serverUrl]);
+  }, [editorName, open, serverUrl]);
 
   if (!open) return null;
 
@@ -4894,6 +8301,18 @@ function SettingsDialog({
       window.alert(String(error));
     } finally {
       setRemoteBusy(false);
+    }
+  }
+
+  async function saveEditorNameDraft() {
+    setEditorNameBusy(true);
+    try {
+      await onSaveEditorName(editorNameDraft);
+      setEditorNameDraft(editorNameDraft.trim());
+    } catch (error) {
+      window.alert(String(error));
+    } finally {
+      setEditorNameBusy(false);
     }
   }
 
@@ -4956,6 +8375,35 @@ function SettingsDialog({
           <div className="settings-panel">
             {activeTab === "library" && (
               <div className="settings-page">
+                <div className="setting-row editor-name-setting">
+                  <div>
+                    <span>人员名称</span>
+                    <strong>{editorName || "尚未设置"}</strong>
+                  </div>
+                  <div className="editor-name-control">
+                    <input
+                      aria-label="人员名称"
+                      maxLength={80}
+                      placeholder="例如：张三"
+                      value={editorNameDraft}
+                      onChange={(event) => setEditorNameDraft(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") void saveEditorNameDraft();
+                      }}
+                    />
+                    <button
+                      className="setting-primary"
+                      disabled={editorNameBusy}
+                      onClick={() => void saveEditorNameDraft()}
+                    >
+                      <Save size={16} />
+                      保存名称
+                    </button>
+                  </div>
+                </div>
+                <div className="setting-note">
+                  人员名称会写入每次保存的条目；名称为空时不能新建、保存或应用条目更新。
+                </div>
                 <div className="setting-row">
                   <div>
                     <span>资料库模式</span>
@@ -5242,16 +8690,20 @@ function LanguageSelect({
 function EntryEditor({
   emptyLanguages,
   entry,
+  entries,
   fallbackLanguage,
   language,
   libraryDir,
   markdown,
+  navigationLinks,
+  onNavigateToEntry,
   onDelete,
   onEdit,
   onExport,
   onSave,
   onSelectLanguage,
   onStatus,
+  onUpdateExportMetadata,
   onUpdateGroups,
   onUpdateValue,
   template,
@@ -5259,16 +8711,22 @@ function EntryEditor({
 }: {
   emptyLanguages: LanguageEmptyMap;
   entry?: KnowledgeEntry;
+  entries: KnowledgeEntry[];
   fallbackLanguage: LanguageCode;
   language: LanguageCode;
   libraryDir: string;
   markdown: string;
+  navigationLinks: NavigationLinksFile;
+  onNavigateToEntry: (target: EntryLocation, openInNewTab?: boolean) => void;
   onDelete: () => void;
   onEdit: () => void;
   onExport: () => void;
   onSave: () => void;
   onSelectLanguage: (language: LanguageCode) => void;
   onStatus: (status: Status) => void;
+  onUpdateExportMetadata: (
+    patch: Pick<KnowledgeEntry, "exportStatus" | "exportSortOrder">,
+  ) => void;
   onUpdateGroups: (groupIds: string[]) => void;
   onUpdateValue: (fieldId: string, value: unknown) => void;
   template?: KnowledgeTemplate;
@@ -5278,6 +8736,27 @@ function EntryEditor({
   const markdownSegments = useMemo(
     () => parseRichImageMarkdown(markdown),
     [markdown],
+  );
+  const navigationRemarkPlugin = useMemo(
+    () =>
+      entry && template
+        ? createNavigationRemarkPlugin({
+            currentEntryId: entry.id,
+            entries,
+            fallbackLanguage,
+            language,
+            navigationLinks,
+            sourceTemplateId: template.id,
+          })
+        : undefined,
+    [
+      entries,
+      entry,
+      fallbackLanguage,
+      language,
+      navigationLinks,
+      template,
+    ],
   );
 
   useEffect(() => {
@@ -5330,6 +8809,41 @@ function EntryEditor({
           </div>
         </div>
         <div className="field-stack">
+          <div className="entry-export-settings">
+            <label>
+              <span>Unity 发布状态</span>
+              <select
+                value={entry.exportStatus ?? ""}
+                onChange={(event) =>
+                  onUpdateExportMetadata({
+                    exportStatus: event.target.value
+                      ? (event.target.value as WikiExportStatus)
+                      : undefined,
+                  })
+                }
+              >
+                <option value="">自动</option>
+                <option value="published">正常发布</option>
+                <option value="maintenance">维护中</option>
+                <option value="deprecated">已弃用</option>
+              </select>
+            </label>
+            <label>
+              <span>Unity 排序值</span>
+              <input
+                step="1"
+                type="number"
+                value={entry.exportSortOrder ?? ""}
+                onChange={(event) =>
+                  onUpdateExportMetadata({
+                    exportSortOrder: event.target.value
+                      ? Math.trunc(Number(event.target.value))
+                      : undefined,
+                  })
+                }
+              />
+            </label>
+          </div>
           <EntryGroupsInput
             entry={entry}
             fallbackLanguage={fallbackLanguage}
@@ -5369,7 +8883,7 @@ function EntryEditor({
             />
             <button onClick={onExport}>
               <Download size={16} />
-              导出 MD
+              导出条目
             </button>
             <button
               className={previewFullscreen ? "fullscreen-exit-button" : undefined}
@@ -5395,6 +8909,13 @@ function EntryEditor({
                 libraryDir={libraryDir}
                 value={segment.value}
               />
+            ) : segment.type === "stateMachine" ? (
+              <StateMachineView
+                entry={entry}
+                key={`state-machine-${index}`}
+                libraryDir={libraryDir}
+                value={segment.value}
+              />
             ) : segment.type === "tileSize" ? (
               <MarkdownTileSize
                 key={`tile-size-${index}`}
@@ -5403,6 +8924,30 @@ function EntryEditor({
             ) : (
               <ReactMarkdown
                 components={{
+                  a: ({ children, href }) => {
+                    const target = parseNavigationEntryHref(href);
+                    return (
+                      <a
+                        className={target ? "entry-navigation-link" : undefined}
+                        href={href}
+                        onClick={(event) => {
+                          if (!target) return;
+                          event.preventDefault();
+                          onNavigateToEntry(
+                            target,
+                            event.ctrlKey || event.metaKey,
+                          );
+                        }}
+                        onAuxClick={(event) => {
+                          if (!target || event.button !== 1) return;
+                          event.preventDefault();
+                          onNavigateToEntry(target, true);
+                        }}
+                      >
+                        {children}
+                      </a>
+                    );
+                  },
                   img: ({ alt, src }) => (
                     <MarkdownPreviewImage
                       alt={alt ?? ""}
@@ -5413,17 +8958,35 @@ function EntryEditor({
                   ),
                 }}
                 key={`markdown-${index}`}
-                remarkPlugins={[remarkGfm]}
+                remarkPlugins={
+                  navigationRemarkPlugin
+                    ? [remarkGfm, navigationRemarkPlugin]
+                    : [remarkGfm]
+                }
+                urlTransform={markdownPreviewUrlTransform}
               >
                 {segment.content}
               </ReactMarkdown>
             ),
           )}
+          <footer className="entry-update-meta">
+            <span>
+              更新时间：<time dateTime={entry.updatedAt}>{formatDate(entry.updatedAt)}</time>
+            </span>
+            <span>更新人员：{entry.updatedBy?.trim() || "未记录"}</span>
+          </footer>
         </article>
       </div>
       )}
     </div>
   );
+}
+
+function markdownPreviewUrlTransform(url: string) {
+  if (/^data:image\/(?:png|jpeg|webp|gif|svg\+xml);base64,/i.test(url)) {
+    return url;
+  }
+  return defaultUrlTransform(url);
 }
 
 function MarkdownTileSize({ value }: { value: TileSizeValue }) {
@@ -5477,6 +9040,7 @@ function MarkdownRichImage({
   value: RichImageValue;
 }) {
   const [frameIndex, setFrameIndex] = useState(0);
+  const [originalPreviewOpen, setOriginalPreviewOpen] = useState(false);
   const [stopped, setStopped] = useState(false);
   const [sources, setSources] = useState<string[]>([]);
   const frames = value.frames;
@@ -5508,8 +9072,18 @@ function MarkdownRichImage({
 
   useEffect(() => {
     setFrameIndex(0);
+    setOriginalPreviewOpen(false);
     setStopped(false);
   }, [framesKey, value.fps, value.loop, value.mode]);
+
+  useEffect(() => {
+    if (!originalPreviewOpen) return undefined;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOriginalPreviewOpen(false);
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [originalPreviewOpen]);
 
   useEffect(() => {
     if (
@@ -5536,19 +9110,36 @@ function MarkdownRichImage({
 
   const imageSrc = sources[frameIndex] ?? "";
   if (!imageSrc) return null;
+  const RootElement = showCaption ? "figure" : "span";
 
   return (
-    <figure className="markdown-rich-image">
-      <div className="markdown-rich-image-stage">
+    <RootElement className="markdown-rich-image">
+      <button
+        aria-label="查看原图"
+        className="markdown-rich-image-stage"
+        onClick={() => setOriginalPreviewOpen(true)}
+        title="查看原图"
+        type="button"
+      >
         <img alt={alt} src={imageSrc} />
-      </div>
+      </button>
+      {originalPreviewOpen && (
+        <button
+          aria-label="关闭原图预览"
+          className="markdown-image-original-preview"
+          onClick={() => setOriginalPreviewOpen(false)}
+          type="button"
+        >
+          <img alt={alt} src={imageSrc} />
+        </button>
+      )}
       {showCaption && value.mode === "sequence" && sources.length > 1 && (
         <figcaption>
           {frameIndex + 1} / {sources.length} · {value.fps} FPS ·{" "}
           {value.loop ? "重播" : "不重播"}
         </figcaption>
       )}
-    </figure>
+    </RootElement>
   );
 }
 
@@ -5579,6 +9170,86 @@ function EntryGroupsInput({
   onChange: (groupIds: string[]) => void;
   template: KnowledgeTemplate;
 }) {
+  const groupOptions = template.groupOptions ?? [];
+  const hasHierarchy = groupOptions.some(
+    (group) => group.level === 1 || group.level === 2,
+  );
+  const currentGroupIds = entryGroupIds(entry);
+  const primaryOptions = groupOptionsAtLevel(template, 1);
+  const secondaryOptions = groupOptionsAtLevel(template, 2);
+
+  if (hasHierarchy) {
+    const primaryIds = new Set(primaryOptions.map((group) => group.id));
+    const secondaryIds = new Set(secondaryOptions.map((group) => group.id));
+    const selectedPrimaryIds = currentGroupIds.filter((groupId) => primaryIds.has(groupId));
+    const allowedSecondaryOptions = secondaryOptions.filter((group) => {
+      const parentIds = group.parentIds ?? [];
+      return (
+        parentIds.length === 0 ||
+        parentIds.some((parentId) => selectedPrimaryIds.includes(parentId)) ||
+        currentGroupIds.includes(group.id)
+      );
+    });
+    const replaceLevel = (levelIds: Set<string>, nextGroupIds: string[]) => {
+      onChange([
+        ...currentGroupIds.filter((groupId) => !levelIds.has(groupId)),
+        ...nextGroupIds,
+      ]);
+    };
+
+    return (
+      <section className="entry-group-box">
+        <div className="entry-group-heading">
+          <strong>知识分组</strong>
+        </div>
+        <div className="entry-group-levels">
+          <div>
+            <span>一级分组</span>
+            <MultiSelectInput
+              emptyText="未配置一级分组。"
+              onChange={(groupIds) => {
+                const nextPrimaryIds = new Set(groupIds);
+                const retainedSecondaryIds = currentGroupIds.filter((groupId) => {
+                  if (!secondaryIds.has(groupId)) return false;
+                  const group = secondaryOptions.find((option) => option.id === groupId);
+                  const parentIds = group?.parentIds ?? [];
+                  return (
+                    parentIds.length === 0 ||
+                    parentIds.some((parentId) => nextPrimaryIds.has(parentId))
+                  );
+                });
+                onChange([
+                  ...currentGroupIds.filter(
+                    (groupId) => !primaryIds.has(groupId) && !secondaryIds.has(groupId),
+                  ),
+                  ...groupIds,
+                  ...retainedSecondaryIds,
+                ]);
+              }}
+              options={primaryOptions.map((group) => ({
+                label: groupOptionLabel(group, language, fallbackLanguage),
+                value: group.id,
+              }))}
+              value={currentGroupIds.filter((groupId) => primaryIds.has(groupId))}
+            />
+          </div>
+          <div>
+            <span>二级分组</span>
+            <MultiSelectInput
+              emptyText="未配置二级分组。"
+              onChange={(groupIds) => replaceLevel(secondaryIds, groupIds)}
+              options={allowedSecondaryOptions.map((group) => ({
+                label: groupOptionLabel(group, language, fallbackLanguage),
+                value: group.id,
+              }))}
+              value={currentGroupIds.filter((groupId) => secondaryIds.has(groupId))}
+            />
+          </div>
+        </div>
+      </section>
+    );
+  }
+
   return (
     <section className="entry-group-box">
       <div className="entry-group-heading">
@@ -5637,12 +9308,26 @@ function FieldInput({
     </label>
   );
 
-  if (field.type === "textarea" || field.type === "markdown") {
+  if (field.type === "markdown") {
+    return (
+      <MarkdownFieldInput
+        entryId={entryId}
+        field={field}
+        label={label}
+        libraryDir={libraryDir}
+        onChange={onChange}
+        onStatus={onStatus}
+        templateId={templateId}
+        value={String(value ?? "")}
+      />
+    );
+  }
+
+  if (field.type === "textarea") {
     return (
       <div className="form-field">
         {label}
         <textarea
-          className={field.type === "markdown" ? "large-textarea" : ""}
           placeholder={field.placeholder}
           value={String(value ?? "")}
           onChange={(event) => onChange(event.target.value)}
@@ -5730,6 +9415,21 @@ function FieldInput({
     );
   }
 
+  if (field.type === "stateMachine") {
+    return (
+      <div className="form-field state-machine-form-field">
+        {label}
+        <StateMachineView
+          editable
+          entry={{ id: entryId, templateId }}
+          libraryDir={libraryDir}
+          onChange={onChange}
+          value={value}
+        />
+      </div>
+    );
+  }
+
   if (field.type === "tileSize") {
     return (
       <TileSizeInput
@@ -5775,6 +9475,96 @@ function FieldInput({
           )
         }
       />
+    </div>
+  );
+}
+
+function MarkdownFieldInput({
+  entryId,
+  field,
+  label,
+  libraryDir,
+  onChange,
+  onStatus,
+  templateId,
+  value,
+}: {
+  entryId: string;
+  field: FieldDefinition;
+  label: ReactNode;
+  libraryDir: string;
+  onChange: (value: unknown) => void;
+  onStatus: (status: Status) => void;
+  templateId: string;
+  value: string;
+}) {
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const [uploading, setUploading] = useState(false);
+
+  async function handleInsertImages() {
+    const textarea = textareaRef.current;
+    const selectionStart = textarea?.selectionStart ?? value.length;
+    const selectionEnd = textarea?.selectionEnd ?? selectionStart;
+    setUploading(true);
+    try {
+      const imported = await importEntryImages(
+        libraryDir,
+        templateId,
+        entryId,
+        field.id,
+        true,
+      );
+      if (!imported.length) return;
+      const paths = imported.map((path) =>
+        entryMarkdownImagePath(path, templateId, entryId),
+      );
+      const next = insertMarkdownImages(
+        value,
+        selectionStart,
+        selectionEnd,
+        paths,
+      );
+      onChange(next.value);
+      window.requestAnimationFrame(() => {
+        textareaRef.current?.focus();
+        textareaRef.current?.setSelectionRange(
+          next.selectionStart,
+          next.selectionEnd,
+        );
+      });
+      onStatus({
+        tone: "ok",
+        text: `已在正文中插入 ${imported.length} 张图片。`,
+      });
+    } catch (error) {
+      onStatus({ tone: "warn", text: `正文图片导入失败：${String(error)}` });
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  return (
+    <div className="form-field markdown-field-input">
+      {label}
+      <div className="markdown-field-editor">
+        <div className="markdown-field-toolbar">
+          <button
+            disabled={!libraryDir || uploading}
+            onClick={() => void handleInsertImages()}
+            title="在光标处插入图片"
+            type="button"
+          >
+            <ImagePlus size={16} />
+            {uploading ? "导入中" : "插入图片"}
+          </button>
+        </div>
+        <textarea
+          ref={textareaRef}
+          placeholder={field.placeholder}
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+        />
+      </div>
     </div>
   );
 }
@@ -6727,11 +10517,7 @@ function TemplateDesigner({
                       })
                     }
                   />
-                  {fieldSupportedByExport(field, "excel")
-                    ? "允许导出"
-                    : fieldSupportedByExport(field, "docx")
-                      ? "允许导出（仅 Docx）"
-                      : "不可导出"}
+                  允许导出
                 </label>
                 {isChoiceField(field) && (
                   <label className="wide">
@@ -6816,6 +10602,9 @@ function GroupOptionsDesigner({
   onUpdateDraft: (patch: Partial<KnowledgeTemplate>) => void;
 }) {
   const groupOptions = draftTemplate.groupOptions ?? [];
+  const primaryGroupOptions = groupOptions.filter(
+    (group) => groupOptionLevel(group) === 1,
+  );
 
   function updateGroupOptions(nextGroups: TemplateGroupOption[]) {
     onUpdateDraft({
@@ -6830,6 +10619,7 @@ function GroupOptionsDesigner({
       {
         id: makeId("group"),
         label: `分组 ${index}`,
+        level: 1,
         translations: { [defaultLanguage]: `分组 ${index}` },
       },
     ]);
@@ -6907,6 +10697,20 @@ function GroupOptionsDesigner({
                   分组 ID
                   <input disabled value={group.id} />
                 </label>
+                <label>
+                  分组层级
+                  <select
+                    value={groupOptionLevel(group)}
+                    onChange={(event) =>
+                      updateGroup(groupIndex, {
+                        level: Number(event.target.value) === 2 ? 2 : 1,
+                      })
+                    }
+                  >
+                    <option value={1}>一级分组</option>
+                    <option value={2}>二级分组</option>
+                  </select>
+                </label>
                 <div>
                   <span>当前显示</span>
                   <strong>
@@ -6921,6 +10725,25 @@ function GroupOptionsDesigner({
                   <Trash2 size={15} />
                 </button>
               </div>
+
+              {groupOptionLevel(group) === 2 && (
+                <div className="group-option-parents">
+                  <span>所属一级分组</span>
+                  <MultiSelectInput
+                    emptyText="未配置一级分组。"
+                    onChange={(parentIds) => updateGroup(groupIndex, { parentIds })}
+                    options={primaryGroupOptions.map((primary) => ({
+                      label: groupOptionLabel(
+                        primary,
+                        defaultLanguage,
+                        defaultLanguage,
+                      ),
+                      value: primary.id,
+                    }))}
+                    value={group.parentIds ?? []}
+                  />
+                </div>
+              )}
 
               <div className="option-locales">
                 {supportedLanguages.map((language) => (

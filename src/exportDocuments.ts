@@ -10,11 +10,20 @@ import {
 import { strToU8, zipSync } from "fflate";
 import { languageName, type LanguageCode } from "./i18n";
 import { loadLibraryAssetBytes } from "./api";
-import { entryGroupLabels, isGroupField, ungroupedGroupId } from "./groups";
+import {
+  entryGroupLabels,
+  entryHasGroupAtLevel,
+  isGroupField,
+  ungroupedGroupId,
+} from "./groups";
 import { localizeEntry, localizeTemplate } from "./localization";
 import { entryTitle } from "./markdown";
 import { fieldOptionsForTemplate } from "./options";
 import { normalizeRichImageValue } from "./richImage";
+import {
+  formatStateMachineAsMarkdown,
+  normalizeStateMachineValue,
+} from "./stateMachine";
 import { normalizeTileSizeValue, tileSizeHasCells } from "./tileSize";
 import type {
   FieldDefinition,
@@ -86,7 +95,7 @@ export function fieldSupportedByExport(
 }
 
 export function fieldCanBeConfiguredForExport(field: FieldDefinition) {
-  return field.type !== "markdown" && !isGroupField(field);
+  return !isGroupField(field);
 }
 
 export function fieldExportEnabled(
@@ -114,13 +123,17 @@ export function nextExportDisabledFieldIds(
 export function filterEntriesForExport(
   entries: KnowledgeEntry[],
   selectedGroupIds: string[],
+  template?: Pick<KnowledgeTemplate, "groupOptions">,
 ) {
   const selected = new Set(selectedGroupIds);
   if (!selected.size) return [];
   return entries.filter((entry) => {
     const groupIds = entry.groupIds ?? [];
-    if (!groupIds.length) return selected.has(ungroupedGroupId);
-    return groupIds.some((groupId) => selected.has(groupId));
+    const matchesKnownGroup = groupIds.some((groupId) => selected.has(groupId));
+    const isUngrouped = template
+      ? !entryHasGroupAtLevel(template, entry, 1)
+      : groupIds.length === 0;
+    return matchesKnownGroup || (isUngrouped && selected.has(ungroupedGroupId));
   });
 }
 
@@ -156,7 +169,11 @@ export async function buildDocxDocument(input: BuildDocxInput) {
     input.fallbackLanguage,
   );
   const fields = exportableFields(localizedTemplate, "docx");
-  const entries = filterEntriesForExport(input.entries, input.selectedGroupIds);
+  const entries = filterEntriesForExport(
+    input.entries,
+    input.selectedGroupIds,
+    input.template,
+  );
   const children: Paragraph[] = [
     new Paragraph({
       heading: HeadingLevel.TITLE,
@@ -201,6 +218,15 @@ export async function buildDocxDocument(input: BuildDocxInput) {
         await appendRichImages(children, input.libraryDir, field, entry);
         continue;
       }
+      if (field.type === "stateMachine") {
+        await appendStateMachine(
+          children,
+          input.libraryDir,
+          field,
+          entry,
+        );
+        continue;
+      }
       const value = formatPlainFieldValue(
         field,
         entry.values[field.id],
@@ -231,7 +257,11 @@ function buildRows(
   fallbackLanguage: LanguageCode,
   fields: FieldDefinition[],
 ) {
-  const filteredEntries = filterEntriesForExport(entries, selectedGroupIds);
+  const filteredEntries = filterEntriesForExport(
+    entries,
+    selectedGroupIds,
+    baseTemplate,
+  );
   const header = ["知识标题", "分组", ...fields.map((field) => field.label)];
   const rows = [header];
   for (const baseEntry of filteredEntries) {
@@ -285,6 +315,7 @@ function formatPlainFieldValue(
       : "";
   }
   if (field.type === "parameterTable") return formatParameterRows(value);
+  if (field.type === "stateMachine") return formatStateMachineAsMarkdown(value);
   if (field.type === "tileSize") return formatTileSize(value);
   if (Array.isArray(value)) return value.map(String).join("，");
   if (typeof value === "object") return JSON.stringify(value);
@@ -512,6 +543,48 @@ async function appendRichImages(
           text: `图片 ${index + 1} 读取失败：${String(error)}`,
         }),
       );
+    }
+  }
+}
+
+async function appendStateMachine(
+  children: Paragraph[],
+  libraryDir: string,
+  field: FieldDefinition,
+  entry: KnowledgeEntry,
+) {
+  const machine = normalizeStateMachineValue(entry.values[field.id]);
+  if (!machine.states.length) return;
+  children.push(
+    new Paragraph({
+      children: [new TextRun({ bold: true, text: field.label || field.id })],
+      spacing: { before: 180, after: 80 },
+    }),
+  );
+  appendTextField(children, "状态机", formatStateMachineAsMarkdown(machine));
+  for (const state of machine.states) {
+    const firstFrame = state.animations[0]?.frames[0]?.assetPath;
+    if (!firstFrame) continue;
+    try {
+      const image = await loadLibraryAssetBytes(libraryDir, firstFrame);
+      const type = docxImageType(image.mime, firstFrame);
+      if (!type) continue;
+      const dimensions = await imageDimensions(image.bytes, image.mime);
+      children.push(
+        new Paragraph({
+          children: [
+            new TextRun({ bold: true, text: `${state.label}：` }),
+            new ImageRun({
+              data: image.bytes,
+              transformation: fitImage(dimensions.width, dimensions.height),
+              type,
+            }),
+          ],
+          spacing: { after: 100 },
+        }),
+      );
+    } catch {
+      children.push(new Paragraph({ text: `${state.label}：动画首帧读取失败` }));
     }
   }
 }
